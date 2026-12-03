@@ -17,7 +17,7 @@ const HAS_GRAMMAR = typeof GRAMMAR !== "undefined";
 const SYNC_ON = typeof SYNC_URL !== "undefined" && !!SYNC_URL && !!SYNC_KEY;
 
 const app = document.getElementById("app");
-let state = loadState();
+let state;                   // se carga al final del archivo, cuando todo está definido
 let session = null;          // práctica en curso
 let draft = null;            // perfil que se está creando
 let view = { name: "home" }; // pantalla actual fuera de una práctica
@@ -29,14 +29,58 @@ function loadState() {
   s = s || { profiles: [], currentId: null };
   s.deleted = s.deleted || [];   // perfiles borrados (para que no "revivan" al sincronizar)
   s.family = s.family || null;   // código de familia para sincronizar
-  s.profiles.forEach(ensureProfile);
+  s.settings = cleanSettings(s.settings);
+  s.profiles = cleanProfiles(s.profiles);
   return s;
 }
+
+// ---------------- Validación de datos ----------------
+// Todo lo que llega de la nube o de una copia de seguridad se revisa antes de usarlo,
+// para que datos manipulados no puedan romper la app ni meter código en la página.
+const num = (v, max = 1e9) => { const n = Math.floor(Number(v)); return Number.isFinite(n) && n >= 0 ? Math.min(n, max) : 0; };
+const isDay = v => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v);
+const isId = v => typeof v === "string" && /^[a-z0-9]{1,40}$/i.test(v);
+
+function cleanProfiles(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set();
+  return list.filter(p => p && isId(p.id) && !seen.has(p.id) && seen.add(p.id)).slice(0, 30).map(ensureProfile);
+}
 function ensureProfile(p) {
-  p.stats = Object.assign({ sessions: 0, quizzes: 0, perfect: 0, lessons: {}, speakOk: 0, bestStreak: p.streak || 0 }, p.stats || {});
-  p.badges = p.badges || [];
-  p.cards = p.cards || {};
-  p.weekXp = p.weekXp || 0;
+  p.name = String(p.name || "Sin nombre").slice(0, 20);
+  if (!AVATARS.includes(p.avatar)) p.avatar = "🙂";
+  if (!LEVELS[p.level]) p.level = "A1";
+  p.xp = num(p.xp);
+  p.todayXp = num(p.todayXp);
+  p.weekXp = num(p.weekXp);
+  p.streak = num(p.streak, 10000);
+  p.updatedAt = num(p.updatedAt, 9e15);
+  if (!isDay(p.xpDate)) p.xpDate = null;
+  if (!isDay(p.lastActive)) p.lastActive = null;
+  if (!isDay(p.week)) p.week = null;
+  const st = p.stats && typeof p.stats === "object" ? p.stats : {};
+  const lessons = {};
+  if (st.lessons && typeof st.lessons === "object") {
+    for (const [k, v] of Object.entries(st.lessons)) if (/^[a-z0-9-]{1,40}$/.test(k)) lessons[k] = num(v, 100);
+  }
+  p.stats = {
+    sessions: num(st.sessions), quizzes: num(st.quizzes), perfect: num(st.perfect),
+    speakOk: num(st.speakOk), bestStreak: num(st.bestStreak ?? p.streak, 10000), lessons,
+  };
+  p.badges = Array.isArray(p.badges) ? p.badges.filter(b => BADGES.some(x => x.id === b)) : [];
+  const cards = {};
+  if (p.cards && typeof p.cards === "object") {
+    for (const [k, c] of Object.entries(p.cards)) {
+      if (typeof k === "string" && k.length < 80 && c && isDay(c.due)) cards[k] = { box: num(c.box, INTERVALS.length - 1), due: c.due };
+    }
+  }
+  p.cards = cards;
+  return p;
+}
+function cleanSettings(s) {
+  s = s && typeof s === "object" ? s : {};
+  const hex = v => typeof v === "string" && /^[0-9a-f]{16,128}$/.test(v) ? v : null;
+  return { pinHash: hex(s.pinHash), pinSalt: hex(s.pinSalt), updatedAt: num(s.updatedAt, 9e15) };
 }
 function writeLocal() { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
 // Guarda el progreso. touch=true marca el perfil actual como modificado (para sincronizar).
@@ -141,19 +185,25 @@ async function rpc(fn, body) {
 }
 
 // Une los datos de la nube con los de este dispositivo: por cada persona gana la versión más reciente.
-function mergeRemote(remote) {
-  const deleted = new Set([...state.deleted, ...(remote.deleted || [])]);
+function mergeRemote(remote, preferRemote = false) {
+  const remoteDeleted = Array.isArray(remote.deleted) ? remote.deleted.filter(isId) : [];
+  const deleted = new Set([...state.deleted, ...remoteDeleted]);
+  const remoteProfiles = cleanProfiles(remote.profiles);
+  if (preferRemote) remoteProfiles.forEach(p => deleted.delete(p.id)); // restaurar una copia "revive" perfiles
   const byId = new Map();
-  for (const p of [...(remote.profiles || []), ...state.profiles]) {
+  const order = preferRemote ? [...state.profiles, ...remoteProfiles] : [...remoteProfiles, ...state.profiles];
+  for (const p of order) {
     if (deleted.has(p.id)) continue;
     const prev = byId.get(p.id);
-    if (!prev || (p.updatedAt || 0) > (prev.updatedAt || 0)) byId.set(p.id, p);
+    if (!prev || preferRemote || p.updatedAt > prev.updatedAt) byId.set(p.id, p);
   }
-  state.profiles = [...byId.values()];
-  state.profiles.forEach(ensureProfile);
-  state.deleted = [...deleted];
+  state.profiles = [...byId.values()].slice(0, 30);
+  state.deleted = [...deleted].slice(-200);
+  const rs = cleanSettings(remote.settings);
+  if (preferRemote || rs.updatedAt > state.settings.updatedAt) state.settings = rs;
   if (!state.profiles.some(p => p.id === state.currentId)) state.currentId = null;
 }
+function familyPayload() { return { profiles: state.profiles, deleted: state.deleted, settings: state.settings }; }
 
 async function syncNow() {
   if (!SYNC_ON || !state.family) return;
@@ -162,8 +212,18 @@ async function syncNow() {
   syncStatus = { state: "syncing" };
   try {
     const remote = await rpc("get_family", { p_code: state.family });
-    if (remote) mergeRemote(remote);
-    await rpc("save_family", { p_code: state.family, p_data: { profiles: state.profiles, deleted: state.deleted } });
+    if (remote && remote.moved) {
+      // El administrador cambió el código de la familia: este enlace ya no sirve.
+      state.family = null;
+      syncStatus = { state: "idle" };
+      writeLocal();
+      syncing = false;
+      alert("El administrador cambió el código de la familia. Pídele el enlace nuevo para volver a conectar este dispositivo. Tu progreso sigue guardado aquí.");
+      if (!session) render();
+      return;
+    }
+    if (remote && typeof remote === "object") mergeRemote(remote);
+    await rpc("save_family", { p_code: state.family, p_data: familyPayload() });
     syncStatus = { state: "ok", at: Date.now() };
     writeLocal();
   } catch {
@@ -193,6 +253,24 @@ function syncLabel() {
   if (syncStatus.state === "ok") return "✅ Sincronizado";
   return "🔄 Conectando…";
 }
+
+// ---------------- Administración (PIN) ----------------
+// El PIN evita que otros miembros de la familia (por ejemplo los niños) borren perfiles
+// o vean el enlace secreto. Se guarda solo su "huella" (hash), nunca el PIN en sí.
+let adminUntil = 0;          // hasta cuándo queda abierta la administración en este dispositivo
+let pinFails = 0;
+let pinBlockedUntil = 0;
+const ADMIN_MINUTES = 10;
+
+function hasPin() { return !!state.settings.pinHash; }
+function adminUnlocked() { return Date.now() < adminUntil; }
+function canAdmin() { return !hasPin() || adminUnlocked(); }
+function randomHex(bytes) { return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), b => b.toString(16).padStart(2, "0")).join(""); }
+async function hashPin(pin, salt) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(salt + ":" + pin));
+  return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join("");
+}
+function touchProfile(p) { p.updatedAt = Date.now(); }
 
 // ---------------- Palabras y repaso espaciado ----------------
 function wordObj(level, topic, w) {
@@ -267,14 +345,19 @@ function speak(text) {
 // ================================================================
 function render() {
   const p = current();
+  // Pantallas protegidas: administración y, si la familia ya está conectada, el enlace secreto.
+  const locked = !canAdmin() && (view.name === "admin" || (view.name === "family" && state.family));
+  if (!session && !draft && locked) return renderPin();
   if (!p) {
     if (draft) return renderNewProfile();
     if (view.name === "family") return renderFamily();
     if (view.name === "ranking") return renderRanking();
+    if (view.name === "admin") return renderAdmin();
     return renderProfiles();
   }
   if (!session && view.name === "family") return renderFamily();
   if (!session && view.name === "ranking") return renderRanking();
+  if (!session && view.name === "admin") return renderAdmin();
   if (session) {
     if (session.i >= session.list.length) {
       if (!session.finished) finishSession();
@@ -323,7 +406,8 @@ function renderProfiles() {
     <div class="profile-list">${list}</div>
     <button class="btn-primary btn-block" data-action="newProfile" style="margin-bottom:10px">＋ Agregar persona</button>
     ${state.profiles.length > 1 ? `<button class="btn-secondary btn-block" data-action="go" data-to="ranking" style="margin-bottom:10px">🏆 Ranking de la semana</button>` : ""}
-    ${familyButton()}`;
+    ${familyButton()}
+    <button class="btn-ghost btn-block" data-action="go" data-to="admin" style="margin-top:8px">🔐 Administración</button>`;
 }
 
 // ---------- Ranking familiar ----------
@@ -509,7 +593,97 @@ function renderSettings() {
     <div class="card">
       <button class="btn-secondary btn-block" data-action="switchProfile" style="margin-bottom:10px">👥 Cambiar de persona</button>
       ${SYNC_ON ? `<button class="btn-secondary btn-block" data-action="go" data-to="family" style="margin-bottom:10px">👨‍👩‍👧 ${state.family ? "Mi familia · " + syncLabel() : "Conectar con mi familia"}</button>` : ""}
-      <button class="btn-danger btn-block" data-action="deleteProfile">Borrar este perfil</button>
+      <button class="btn-secondary btn-block" data-action="go" data-to="admin">🔐 Administración</button>
+    </div>`;
+}
+
+// ---------- PIN de administrador ----------
+function renderPin() {
+  const back = current() ? "settings" : "profiles";
+  const blocked = Date.now() < pinBlockedUntil;
+  app.innerHTML = `
+    ${topbar("🔐 Solo administrador", back)}
+    <div class="card center">
+      <div style="font-size:3rem">🔒</div>
+      <p>Esta sección está protegida. Escribe el PIN de administrador.</p>
+      <input type="password" id="pinInput" inputmode="numeric" autocomplete="off" maxlength="8" placeholder="PIN" class="pin-input" ${blocked ? "disabled" : ""}>
+      ${view.pinError ? `<div class="feedback bad">${esc(view.pinError)}</div>` : ""}
+      <button class="btn-primary btn-block" data-action="unlockAdmin" ${blocked ? "disabled" : ""}>Entrar</button>
+    </div>
+    <p class="muted center">¿Olvidaste el PIN? El dueño de la cuenta de Supabase puede borrarlo (ver la guía de ayuda).</p>`;
+  if (!blocked) document.getElementById("pinInput").focus();
+}
+
+// ---------- Panel de administración ----------
+function renderAdmin() {
+  const back = current() ? "settings" : "profiles";
+  const pinCard = hasPin() ? `
+    <div class="card">
+      <h3>🔑 PIN de administrador</h3>
+      <p class="tag ok">✅ Activo. La administración se cierra sola a los ${ADMIN_MINUTES} minutos.</p>
+      <details>
+        <summary>Cambiar PIN</summary>
+        <input type="password" id="pin1" inputmode="numeric" maxlength="8" placeholder="PIN nuevo (4 a 8 números)" autocomplete="new-password">
+        <input type="password" id="pin2" inputmode="numeric" maxlength="8" placeholder="Repite el PIN nuevo" autocomplete="new-password">
+        <button class="btn-secondary btn-block" data-action="setPin">Guardar PIN nuevo</button>
+      </details>
+      <button class="btn-ghost btn-block" data-action="lockAdmin" style="margin-top:8px">🔒 Cerrar administración ahora</button>
+    </div>` : `
+    <div class="card warn-card">
+      <h3>⚠️ Crea un PIN de administrador</h3>
+      <p class="muted">Sin PIN, cualquiera que use la app puede borrar perfiles o ver el enlace secreto de la familia. Elige 4 a 8 números que solo sepan los adultos.</p>
+      <input type="password" id="pin1" inputmode="numeric" maxlength="8" placeholder="PIN (4 a 8 números)" autocomplete="new-password">
+      <input type="password" id="pin2" inputmode="numeric" maxlength="8" placeholder="Repite el PIN" autocomplete="new-password">
+      <button class="btn-primary btn-block" data-action="setPin">Crear PIN</button>
+    </div>`;
+
+  const people = state.profiles.map(p => `
+    <div class="admin-row">
+      <span class="avatar">${p.avatar}</span>
+      <div class="admin-info">
+        <strong>${esc(p.name)}</strong>
+        <div class="muted">⭐ ${p.xp} XP · 📚 ${learnedTotal(p)} palabras</div>
+        <select class="admin-level" data-id="${p.id}" aria-label="Nivel de ${esc(p.name)}">
+          ${LEVEL_ORDER.map(l => `<option value="${l}" ${l === p.level ? "selected" : ""}>${l} · ${LEVELS[l].name}</option>`).join("")}
+        </select>
+      </div>
+      <div class="admin-actions">
+        <button class="btn-secondary small" data-action="adminReset" data-id="${p.id}">Reiniciar</button>
+        <button class="btn-danger small" data-action="adminDelete" data-id="${p.id}">Borrar</button>
+      </div>
+    </div>`).join("") || `<p class="muted">Todavía no hay perfiles.</p>`;
+
+  const familyCard = !SYNC_ON ? "" : state.family ? `
+    <div class="card">
+      <h3>👨‍👩‍👧 Familia conectada</h3>
+      <p class="muted">${syncLabel()}</p>
+      <button class="btn-secondary btn-block" data-action="go" data-to="family" style="margin-bottom:10px">📤 Ver o compartir el enlace</button>
+      <button class="btn-secondary btn-block" data-action="rotateFamily" style="margin-bottom:10px">🔁 Cambiar el código de la familia</button>
+      <p class="muted">Úsalo si el enlace llegó a alguien que no debía: el enlace viejo deja de funcionar y tendrás que enviar el nuevo a tu familia.</p>
+      <button class="btn-danger btn-block" data-action="leaveFamily">Desconectar este dispositivo</button>
+    </div>` : `
+    <div class="card">
+      <h3>👨‍👩‍👧 Familia</h3>
+      <p class="muted">Este dispositivo no está conectado con la familia.</p>
+      <button class="btn-secondary btn-block" data-action="go" data-to="family">Conectar con mi familia</button>
+    </div>`;
+
+  app.innerHTML = `
+    ${topbar("🔐 Administración", back)}
+    ${pinCard}
+    <div class="card">
+      <h3>👥 Personas</h3>
+      ${people}
+    </div>
+    ${familyCard}
+    <div class="card">
+      <h3>💾 Copia de seguridad</h3>
+      <p class="muted">Descarga un archivo con todo el progreso de la familia. Guárdalo en tu PC o en Google Drive por si algo falla.</p>
+      <div class="btn-row">
+        <button class="btn-secondary" data-action="downloadBackup">⬇️ Descargar</button>
+        <button class="btn-secondary" data-action="pickBackup">⬆️ Restaurar</button>
+      </div>
+      <input type="file" id="restoreFile" accept="application/json,.json" hidden>
     </div>`;
 }
 
@@ -991,6 +1165,7 @@ const actions = {
   },
   syncNow() { syncNow(); render(); },
   leaveFamily() {
+    if (!canAdmin()) return go("admin");
     if (!confirm("¿Desconectar este dispositivo? El progreso se queda en este dispositivo y en la nube, pero ya no se sincronizará aquí.")) return;
     state.family = null;
     syncStatus = { state: "idle" };
@@ -999,16 +1174,85 @@ const actions = {
   },
   go(d) { go(d.to); },
   setLevel(d) { current().level = d.v; save(); render(); },
-  deleteProfile() {
-    const p = current();
-    if (!confirm(`¿Borrar el perfil de ${p.name}? Se perderá todo su progreso.`)) return;
-    state.profiles = state.profiles.filter(x => x.id !== p.id);
-    state.deleted.push(p.id);
-    state.currentId = null;
-    view = { name: "profiles" };
+  // ----- Administración -----
+  async unlockAdmin() {
+    if (Date.now() < pinBlockedUntil) return;
+    const input = document.getElementById("pinInput");
+    const pin = input.value.trim();
+    if (!pin) return input.focus();
+    const ok = (await hashPin(pin, state.settings.pinSalt)) === state.settings.pinHash;
+    if (ok) {
+      pinFails = 0;
+      adminUntil = Date.now() + ADMIN_MINUTES * 60000;
+      view.pinError = null;
+    } else {
+      pinFails++;
+      if (pinFails >= 5) { pinBlockedUntil = Date.now() + 60000; pinFails = 0; setTimeout(render, 60000); }
+      view.pinError = Date.now() < pinBlockedUntil ? "Demasiados intentos. Espera un minuto." : "PIN incorrecto.";
+    }
+    render();
+  },
+  lockAdmin() { adminUntil = 0; go(current() ? "settings" : "profiles"); },
+  async setPin() {
+    if (!canAdmin()) return render();
+    const a = document.getElementById("pin1").value.trim();
+    const b = document.getElementById("pin2").value.trim();
+    if (!/^\d{4,8}$/.test(a)) return alert("El PIN debe tener entre 4 y 8 números.");
+    if (a !== b) return alert("Los dos PIN no coinciden.");
+    const salt = randomHex(16);
+    state.settings = { pinHash: await hashPin(a, salt), pinSalt: salt, updatedAt: Date.now() };
+    adminUntil = Date.now() + ADMIN_MINUTES * 60000;
+    save(false);
+    alert("PIN guardado. Apúntalo en un lugar seguro.");
+    render();
+  },
+  adminReset(d) {
+    if (!canAdmin()) return render();
+    const p = state.profiles.find(x => x.id === d.id);
+    if (!p || !confirm(`¿Reiniciar el progreso de ${p.name}? Se borrarán sus puntos, palabras aprendidas y logros.`)) return;
+    Object.assign(p, { xp: 0, todayXp: 0, weekXp: 0, streak: 0, lastActive: null, xpDate: null, week: null, cards: {}, badges: [], stats: null });
+    ensureProfile(p);
+    touchProfile(p);
     save(false);
     render();
   },
+  adminDelete(d) {
+    if (!canAdmin()) return render();
+    const p = state.profiles.find(x => x.id === d.id);
+    if (!p || !confirm(`¿Borrar el perfil de ${p.name}? Se perderá todo su progreso en todos los dispositivos.`)) return;
+    state.profiles = state.profiles.filter(x => x.id !== p.id);
+    state.deleted.push(p.id);
+    if (state.currentId === p.id) state.currentId = null;
+    save(false);
+    render();
+  },
+  async rotateFamily() {
+    if (!canAdmin() || !state.family) return render();
+    if (!confirm("¿Cambiar el código de la familia? Todos los dispositivos tendrán que volver a conectarse con el enlace nuevo.")) return;
+    const newCode = newFamilyCode();
+    try {
+      const remote = await rpc("get_family", { p_code: state.family });
+      if (remote && !remote.moved) mergeRemote(remote);
+      await rpc("rotate_family", { p_old: state.family, p_new: newCode, p_data: familyPayload() });
+      state.family = newCode;
+      writeLocal();
+      alert("Código cambiado. Ahora envía el enlace nuevo a tu familia.");
+      go("family");
+    } catch {
+      alert("No se pudo cambiar el código. Revisa tu conexión a internet e inténtalo de nuevo.");
+    }
+  },
+  downloadBackup() {
+    const data = JSON.stringify({ app: "ingles-familia", version: 1, exportedAt: new Date().toISOString(), ...familyPayload() });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([data], { type: "application/json" }));
+    a.download = `ingles-familia-copia-${today()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  },
+  pickBackup() { if (canAdmin()) document.getElementById("restoreFile").click(); },
   openLesson(d) { go("lesson", { id: d.id }); },
   startCards(d) { startCards(d.topic); },
   startQuiz(d) { startQuiz(d.topic); },
@@ -1065,9 +1309,38 @@ app.addEventListener("keydown", e => {
   if (e.target.id === "name") actions.saveProfile();
   if (e.target.id === "answer") actions.checkType();
   if (e.target.id === "familyCode") actions.joinFamily();
+  if (e.target.id === "pinInput") actions.unlockAdmin();
+});
+
+app.addEventListener("change", async e => {
+  const el = e.target;
+  if (el.classList.contains("admin-level")) {
+    if (!canAdmin()) return render();
+    const p = state.profiles.find(x => x.id === el.dataset.id);
+    if (p && LEVELS[el.value]) { p.level = el.value; touchProfile(p); save(false); }
+  }
+  if (el.id === "restoreFile" && el.files[0]) {
+    if (!canAdmin()) return render();
+    const file = el.files[0];
+    el.value = "";
+    if (file.size > 3_000_000) return alert("Ese archivo es demasiado grande para ser una copia de esta app.");
+    let data;
+    try { data = JSON.parse(await file.text()); } catch { data = null; }
+    if (!data || data.app !== "ingles-familia" || !Array.isArray(data.profiles)) return alert("Ese archivo no es una copia de seguridad de Inglés en Familia.");
+    if (!confirm(`¿Restaurar la copia del ${String(data.exportedAt || "").slice(0, 10)}? Los perfiles que estén en la copia volverán a como estaban ese día, en todos los dispositivos.`)) return;
+    mergeRemote(data, true);
+    const now = Date.now();
+    const restored = new Set(cleanProfiles(data.profiles).map(p => p.id));
+    state.profiles.forEach(p => { if (restored.has(p.id)) p.updatedAt = now; });
+    state.settings.updatedAt = now;
+    save(false);
+    alert("Copia restaurada.");
+    render();
+  }
 });
 
 // ---------------- Sincronización: unirse por enlace y mantener al día ----------------
+state = loadState();
 const joinMatch = location.hash.match(/familia=([A-Za-z0-9]+)/);
 if (joinMatch) {
   if (SYNC_ON) {

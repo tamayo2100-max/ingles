@@ -122,6 +122,67 @@ const GRAMMAR = {
         { q: "My parents sold ___ house.", options: ["their", "there", "they"], answer: "their", tip: "La casa es de mis padres (ellos), así que se usa their." },
         { q: "The dog is eating ___ food.", options: ["its", "it's", "his"], answer: "its", tip: "El posesivo de it es its, sin apóstrofo; it's significa it is." }
       ]
+    },
+    {
+      id: "imperatives-lets",
+      title: "Imperativos y let's",
+      emoji: "👉",
+      explanation: `<p>El <b>imperativo</b> sirve para dar órdenes, instrucciones o consejos. Se forma con el verbo en forma base, sin sujeto: <i>Open the door</i>, <i>Sit down, please</i>.</p>
+<table>
+<tr><th>Tipo</th><th>Forma</th><th>Ejemplo</th></tr>
+<tr><td>Afirmativo</td><td>verbo base</td><td>Close the window.</td></tr>
+<tr><td>Negativo</td><td>don't + verbo base</td><td>Don't run!</td></tr>
+<tr><td>Sugerencia</td><td>let's + verbo base</td><td>Let's go to the park.</td></tr>
+<tr><td>Sugerencia negativa</td><td>let's not + verbo base</td><td>Let's not wait.</td></tr>
+</table>
+<p>El imperativo es igual para una o varias personas. Agrega <b>please</b> para sonar más amable. <b>Let's</b> (let us) significa "vamos a..." e incluye a quien habla.</p>
+<p><b>Error típico:</b> poner <b>to</b> o el sujeto: no digas "To open the door" ni "You don't run". Tampoco digas "Let's to go" o "Let's going": lo correcto es <i>Let's go</i>. Y para el negativo no uses "No run": di <i>Don't run</i>.</p>`,
+      examples: [
+        ["Open your book, please.", "Abre tu libro, por favor."],
+        ["Don't touch the stove!", "¡No toques la estufa!"],
+        ["Let's eat pizza tonight.", "Comamos pizza esta noche."],
+        ["Be careful with the dog.", "Ten cuidado con el perro."],
+        ["Let's not watch TV now.", "Mejor no veamos tele ahora."]
+      ],
+      exercises: [
+        { q: "___ the door, please. It's cold.", options: ["Close", "Closes", "To close"], answer: "Close", tip: "El imperativo usa el verbo en forma base, sin to y sin -s." },
+        { q: "___ run in the house!", options: ["Don't", "Not", "No"], answer: "Don't", tip: "El imperativo negativo se forma con don't + verbo base." },
+        { q: "Let's ___ to the beach on Sunday.", options: ["go", "to go", "going"], answer: "go", tip: "Después de let's el verbo va en forma base." },
+        { q: "It's late. ___ go home.", options: ["Let's", "Let", "Lets"], answer: "Let's", tip: "Para sugerir algo que nos incluye a todos se usa let's, con apóstrofo." },
+        { q: "___ quiet, please. The baby is sleeping.", options: ["Be", "Are", "Is"], answer: "Be", tip: "El imperativo de to be es be: Be quiet, Be careful." },
+        { q: "Let's ___ watch that movie, it's boring.", options: ["not", "don't", "no"], answer: "not", tip: "La sugerencia negativa se forma con let's not + verbo base." }
+      ]
+    },
+    {
+      id: "wh-questions",
+      title: "Preguntas con what, where, when, who y how",
+      emoji: "❓",
+      explanation: `<p>Las <b>preguntas con wh-</b> piden información. En presente simple siguen este orden: <b>palabra wh- + do/does + sujeto + verbo base</b>.</p>
+<table>
+<tr><th>Palabra</th><th>Significado</th><th>Ejemplo</th></tr>
+<tr><td>what</td><td>qué / cuál</td><td>What do you eat for breakfast?</td></tr>
+<tr><td>where</td><td>dónde</td><td>Where does she work?</td></tr>
+<tr><td>when</td><td>cuándo</td><td>When do they play soccer?</td></tr>
+<tr><td>who</td><td>quién</td><td>Who do you live with?</td></tr>
+<tr><td>how</td><td>cómo</td><td>How do you go to school?</td></tr>
+</table>
+<p>Usa <b>does</b> con he, she, it y <b>do</b> con I, you, we, they. Con el verbo <b>be</b> no se usa do: <i>Where is the bank?</i></p>
+<p><b>Error típico:</b> olvidar do/does y copiar el orden del español: no digas "Where you live?", sino <i>Where do you live?</i> Tampoco pongas -s al verbo después de does: no "Where does he works?", sino <i>Where does he work?</i></p>`,
+      examples: [
+        ["What do you want for dinner?", "¿Qué quieres de cenar?"],
+        ["Where does your sister live?", "¿Dónde vive tu hermana?"],
+        ["When do you start work?", "¿Cuándo empiezas a trabajar?"],
+        ["Who do you play with?", "¿Con quién juegas?"],
+        ["How does he get to school?", "¿Cómo llega él a la escuela?"]
+      ],
+      exercises: [
+        { q: "Where ___ you live?", options: ["do", "does", "are"], answer: "do", tip: "Con you, la pregunta en presente simple usa do." },
+        { q: "What ___ your brother do on weekends?", options: ["does", "do", "is"], answer: "does", tip: "Your brother equivale a he, así que se usa does." },
+        { q: "___ do you go to the gym? On Mondays and Fridays.", options: ["When", "Who", "What"], answer: "When", tip: "La respuesta es un momento, por eso se pregunta con when." },
+        { q: "Where does she ___?", options: ["work", "works", "working"], answer: "work", tip: "Después de does el verbo vuelve a su forma base, sin -s." },
+        { q: "___ do you go to work? By bus.", options: ["How", "Where", "Who"], answer: "How", tip: "Para preguntar la manera de hacer algo se usa how." },
+        { q: "___ do you live with? With my parents.", options: ["Who", "What", "Where"], answer: "Who", tip: "Para preguntar por una persona se usa who." }
+      ]
     }
   ],
 
@@ -245,6 +306,73 @@ const GRAMMAR = {
         { q: "Mount Everest is the ___ mountain in the world.", options: ["highest", "higher", "most high"], answer: "highest", tip: "Con the y in the world se necesita el superlativo highest." },
         { q: "Today the weather is ___ than yesterday.", options: ["worse", "badder", "worst"], answer: "worse", tip: "El comparativo irregular de bad es worse." }
       ]
+    },
+    {
+      id: "frequency-adverbs",
+      title: "Adverbios de frecuencia",
+      emoji: "📅",
+      explanation: `<p>Los <b>adverbios de frecuencia</b> dicen con qué frecuencia hacemos algo.</p>
+<table>
+<tr><th>Adverbio</th><th>Significado</th><th>Frecuencia</th></tr>
+<tr><td>always</td><td>siempre</td><td>100%</td></tr>
+<tr><td>usually</td><td>normalmente</td><td>80%</td></tr>
+<tr><td>often</td><td>a menudo</td><td>60%</td></tr>
+<tr><td>sometimes</td><td>a veces</td><td>40%</td></tr>
+<tr><td>never</td><td>nunca</td><td>0%</td></tr>
+</table>
+<p>La posición es importante:</p>
+<ul>
+<li><b>Antes</b> del verbo principal: <i>I always drink coffee</i>.</li>
+<li><b>Después</b> del verbo <b>be</b>: <i>She is never late</i>.</li>
+<li>Entre el sujeto y el verbo en preguntas: <i>Do you usually walk?</i></li>
+</ul>
+<p><b>Error típico:</b> poner el adverbio después del verbo, como a veces hacemos en español: no digas "I drink always coffee", sino <i>I always drink coffee</i>. Y como <b>never</b> ya es negativo, no lo combines con don't: no "I don't never eat meat", sino <i>I never eat meat</i>.</p>`,
+      examples: [
+        ["I always brush my teeth before bed.", "Siempre me lavo los dientes antes de dormir."],
+        ["We usually have lunch at two.", "Normalmente comemos a las dos."],
+        ["My dad is never late.", "Mi papá nunca llega tarde."],
+        ["She sometimes reads in the park.", "A veces ella lee en el parque."],
+        ["Do you often go to the movies?", "¿Vas al cine a menudo?"]
+      ],
+      exercises: [
+        { q: "I ___ drink coffee in the morning. Every day!", options: ["always", "never", "sometimes"], answer: "always", tip: "Every day indica el cien por ciento, así que se usa always." },
+        { q: "She ___ late for work.", options: ["is never", "never is", "never"], answer: "is never", tip: "Con el verbo be, el adverbio de frecuencia va después: is never." },
+        { q: "We ___ to the beach in summer.", options: ["usually go", "go usually", "are usually go"], answer: "usually go", tip: "El adverbio de frecuencia va antes del verbo principal." },
+        { q: "I ___ eat meat. I'm a vegetarian.", options: ["never", "always", "don't never"], answer: "never", tip: "Never ya es negativo, así que no necesita don't." },
+        { q: "Do you ___ walk to school?", options: ["usually", "usual", "use"], answer: "usually", tip: "En preguntas, el adverbio va entre el sujeto y el verbo principal." },
+        { q: "My kids ___ happy on Saturdays.", options: ["are always", "always are", "always"], answer: "are always", tip: "Después de are va el adverbio: are always." }
+      ]
+    },
+    {
+      id: "countable-uncountable",
+      title: "Contables e incontables: some, any, much, many",
+      emoji: "🍎",
+      explanation: `<p>Los sustantivos <b>contables</b> se pueden contar (<i>an apple, two apples</i>). Los <b>incontables</b> no tienen plural (<i>water, money, rice, bread, information</i>).</p>
+<table>
+<tr><th>Palabra</th><th>Uso</th><th>Ejemplo</th></tr>
+<tr><td>some</td><td>afirmativas y ofrecimientos</td><td>I have some apples.</td></tr>
+<tr><td>any</td><td>negativas y preguntas</td><td>Is there any milk?</td></tr>
+<tr><td>many</td><td>contables (plural)</td><td>How many eggs?</td></tr>
+<tr><td>much</td><td>incontables</td><td>How much water?</td></tr>
+<tr><td>a lot of</td><td>los dos tipos</td><td>a lot of friends, a lot of time</td></tr>
+</table>
+<p><b>Much</b> y <b>many</b> son más comunes en negativas y preguntas; en afirmativas suena más natural <b>a lot of</b>: <i>I have a lot of work</i>. Para ofrecer algo se usa some: <i>Would you like some tea?</i></p>
+<p><b>Error típico:</b> poner en plural palabras que en español sí lo tienen: no digas "informations", "advices" ni "furnitures". Son incontables: <i>some information</i>, <i>some advice</i>. Y no digas "How much people?", sino <i>How many people?</i></p>`,
+      examples: [
+        ["There are some cookies on the table.", "Hay unas galletas en la mesa."],
+        ["We don't have any milk.", "No tenemos leche."],
+        ["How many children do you have?", "¿Cuántos hijos tienes?"],
+        ["I don't have much time today.", "No tengo mucho tiempo hoy."],
+        ["She has a lot of friends at school.", "Ella tiene muchos amigos en la escuela."]
+      ],
+      exercises: [
+        { q: "How ___ brothers do you have?", options: ["many", "much", "a lot"], answer: "many", tip: "Brothers es contable y está en plural, así que se usa many." },
+        { q: "I don't have ___ money right now.", options: ["much", "many", "a"], answer: "much", tip: "Money es incontable, por eso va con much." },
+        { q: "Are there ___ eggs in the fridge?", options: ["any", "some", "much"], answer: "any", tip: "En preguntas normalmente se usa any." },
+        { q: "I bought ___ bread for breakfast.", options: ["some", "any", "many"], answer: "some", tip: "En oraciones afirmativas se usa some." },
+        { q: "Can you give me some ___?", options: ["advice", "advices", "an advice"], answer: "advice", tip: "Advice es incontable en inglés: nunca lleva -s ni a/an." },
+        { q: "She drinks ___ water every day.", options: ["a lot of", "many", "any"], answer: "a lot of", tip: "En afirmativas con incontables lo más natural es a lot of." }
+      ]
     }
   ],
 
@@ -367,6 +495,65 @@ const GRAMMAR = {
         { q: "Do you mind ___ the window?", options: ["opening", "to open", "open"], answer: "opening", tip: "Mind va seguido de un verbo con -ing." },
         { q: "They want ___ English this year.", options: ["to learn", "learning", "learn"], answer: "to learn", tip: "Want siempre va seguido de to + verbo." },
         { q: "He finally finished ___ his book.", options: ["writing", "to write", "write"], answer: "writing", tip: "Finish va seguido de un verbo con -ing." }
+      ]
+    },
+    {
+      id: "used-to",
+      title: "Used to, be used to y get used to",
+      emoji: "🕰️",
+      explanation: `<p>Estas tres expresiones se parecen, pero significan cosas distintas.</p>
+<table>
+<tr><th>Estructura</th><th>Significado</th><th>Ejemplo</th></tr>
+<tr><td>used to + verbo base</td><td>hábito pasado que ya no ocurre (solía)</td><td>I used to play the piano.</td></tr>
+<tr><td>be used to + -ing / sustantivo</td><td>estar acostumbrado</td><td>I'm used to getting up early.</td></tr>
+<tr><td>get used to + -ing / sustantivo</td><td>acostumbrarse (proceso)</td><td>She is getting used to the cold.</td></tr>
+</table>
+<p>En negativas y preguntas, <b>used to</b> pierde la -d: <i>I didn't use to like vegetables</i>, <i>Did you use to live here?</i></p>
+<p>En <b>be used to</b> y <b>get used to</b>, la palabra <b>to</b> es una preposición, por eso le sigue un verbo con <b>-ing</b>.</p>
+<p><b>Error típico:</b> decir "I am used to get up early" o "I use to play soccer" para hablar del presente. Lo correcto es <i>I'm used to getting up early</i>, y para hábitos actuales usa el presente simple: <i>I usually play soccer</i>.</p>`,
+      examples: [
+        ["I used to live in Guadalajara.", "Antes vivía en Guadalajara."],
+        ["We didn't use to have a car.", "Antes no teníamos auto."],
+        ["She is used to working at night.", "Ella está acostumbrada a trabajar de noche."],
+        ["I can't get used to this weather.", "No me puedo acostumbrar a este clima."],
+        ["Did you use to play with dolls?", "¿Solías jugar con muñecas?"]
+      ],
+      exercises: [
+        { q: "When I was a child, I ___ climb trees.", options: ["used to", "am used to", "use to"], answer: "used to", tip: "Para un hábito del pasado que ya no ocurre se usa used to + verbo base." },
+        { q: "I'm used to ___ up early for work.", options: ["getting", "get", "got"], answer: "getting", tip: "Después de be used to va un verbo con -ing." },
+        { q: "Did you ___ to have long hair?", options: ["use", "used", "using"], answer: "use", tip: "En preguntas con did, used to pierde la -d: use to." },
+        { q: "It's hard, but I'm ___ used to the new job.", options: ["getting", "being", "using"], answer: "getting", tip: "Get used to describe el proceso de acostumbrarse." },
+        { q: "She ___ used to driving on the left; she has lived in London for years.", options: ["is", "gets", "does"], answer: "is", tip: "Si ya estás acostumbrado, se usa be used to: is used to." },
+        { q: "My grandpa didn't ___ to watch TV, but now he loves it.", options: ["use", "used", "uses"], answer: "use", tip: "Después de didn't se escribe use to, sin -d." }
+      ]
+    },
+    {
+      id: "indirect-questions-tags",
+      title: "Preguntas indirectas y question tags",
+      emoji: "🤔",
+      explanation: `<p>Las <b>preguntas indirectas</b> suenan más educadas. Empiezan con frases como <i>Can you tell me...?</i>, <i>Do you know...?</i> o <i>I wonder...</i>, y luego usan el <b>orden de afirmación</b> (sujeto + verbo), sin do/does/did.</p>
+<table>
+<tr><th>Pregunta directa</th><th>Pregunta indirecta</th></tr>
+<tr><td>Where is the station?</td><td>Do you know where the station is?</td></tr>
+<tr><td>What time does it open?</td><td>Can you tell me what time it opens?</td></tr>
+<tr><td>Is he coming?</td><td>Do you know if he is coming?</td></tr>
+</table>
+<p>Los <b>question tags</b> son preguntitas al final, como "¿verdad?" o "¿no?". Si la oración es afirmativa, el tag es negativo, y al revés. Se repite el auxiliar: <i>You're tired, aren't you?</i>, <i>She doesn't eat meat, does she?</i>, <i>They went home, didn't they?</i></p>
+<p><b>Error típico:</b> mantener el orden de pregunta: no "Do you know where is the bank?", sino <i>Do you know where the bank is?</i> Y en los tags no uses siempre "isn't it?": el auxiliar cambia según el verbo, como en <i>You like it, don't you?</i></p>`,
+      examples: [
+        ["Do you know where the bathroom is?", "¿Sabes dónde está el baño?"],
+        ["Can you tell me what time the store opens?", "¿Me puedes decir a qué hora abre la tienda?"],
+        ["I wonder if she will come.", "Me pregunto si ella vendrá."],
+        ["It's a beautiful day, isn't it?", "Es un día hermoso, ¿verdad?"],
+        ["You don't like spicy food, do you?", "No te gusta la comida picante, ¿verdad?"]
+      ],
+      exercises: [
+        { q: "Do you know where the bank ___?", options: ["is", "does", "are"], answer: "is", tip: "En una pregunta indirecta el verbo va después del sujeto: the bank is." },
+        { q: "Can you tell me what time the movie ___?", options: ["starts", "does start", "start"], answer: "starts", tip: "Las preguntas indirectas no usan does, así que el verbo lleva -s como en una afirmación." },
+        { q: "I wonder ___ he likes the gift.", options: ["if", "does", "that"], answer: "if", tip: "Para preguntas de sí o no en forma indirecta se usa if." },
+        { q: "You're from Chile, ___?", options: ["aren't you", "are you", "don't you"], answer: "aren't you", tip: "Una oración afirmativa con are lleva un tag negativo: aren't you." },
+        { q: "She doesn't speak French, ___?", options: ["does she", "doesn't she", "is she"], answer: "does she", tip: "Si la oración es negativa, el tag es afirmativo con el mismo auxiliar." },
+        { q: "They went to the party, ___?", options: ["didn't they", "weren't they", "don't they"], answer: "didn't they", tip: "En pasado simple afirmativo el tag se forma con didn't." }
       ]
     }
   ],
@@ -493,6 +680,65 @@ const GRAMMAR = {
         { q: "The phone ___ I bought last week is broken.", options: ["that", "who", "what"], answer: "that", tip: "Para cosas sin comas se usa that o which, nunca what." },
         { q: "My car, ___ is very old, still works well.", options: ["which", "that", "who"], answer: "which", tip: "Entre comas no se puede usar that; para cosas se usa which." },
         { q: "Do you know the man ___ is talking to Ana?", options: ["who", "which", "whose"], answer: "who", tip: "The man es una persona y es el sujeto, así que se usa who." }
+      ]
+    },
+    {
+      id: "wish-if-only",
+      title: "Wish e if only",
+      emoji: "🌠",
+      explanation: `<p>Usamos <b>wish</b> e <b>if only</b> para expresar deseos o arrepentimientos. <b>If only</b> es más intenso, como "¡ojalá!". El tiempo verbal "retrocede" un paso.</p>
+<table>
+<tr><th>Situación</th><th>Estructura</th><th>Ejemplo</th></tr>
+<tr><td>Deseo sobre el presente</td><td>wish + pasado simple</td><td>I wish I had more time.</td></tr>
+<tr><td>Arrepentimiento del pasado</td><td>wish + had + participio</td><td>I wish I had studied more.</td></tr>
+<tr><td>Queja o deseo de cambio</td><td>wish + would + verbo</td><td>I wish you would stop shouting.</td></tr>
+</table>
+<p>Con el verbo <b>be</b> se prefiere <b>were</b> para todas las personas: <i>I wish I were taller</i>. Para hablar de ti mismo no uses "I wish I would"; di <i>I wish I could</i>.</p>
+<p><b>Error típico:</b> traducir "ojalá tenga" con presente: no digas "I wish I have a car", sino <i>I wish I had a car</i>. Para esperanzas reales sobre el futuro usa <b>hope</b>: <i>I hope you pass the exam</i>, no "I wish you pass".</p>`,
+      examples: [
+        ["I wish I spoke English fluently.", "Ojalá hablara inglés con fluidez."],
+        ["If only I had more free time!", "¡Ojalá tuviera más tiempo libre!"],
+        ["I wish I hadn't eaten so much.", "Ojalá no hubiera comido tanto."],
+        ["She wishes she were taller.", "A ella le gustaría ser más alta."],
+        ["I wish you would listen to me.", "Ojalá me escucharas."]
+      ],
+      exercises: [
+        { q: "I wish I ___ a bigger house.", options: ["had", "have", "will have"], answer: "had", tip: "Para un deseo sobre el presente, wish va seguido de pasado simple." },
+        { q: "If only I ___ to the doctor earlier!", options: ["had gone", "went", "go"], answer: "had gone", tip: "Para lamentar algo del pasado se usa had + participio." },
+        { q: "I wish I ___ taller.", options: ["were", "am", "be"], answer: "were", tip: "Con wish se prefiere were para todas las personas." },
+        { q: "I wish my neighbors ___ stop making so much noise.", options: ["would", "will", "can"], answer: "would", tip: "Para quejarte de algo que hacen otros se usa wish + would." },
+        { q: "I ___ you have a great trip!", options: ["hope", "wish", "would"], answer: "hope", tip: "Para desear algo posible en el futuro se usa hope, no wish." },
+        { q: "She wishes she ___ that mean comment yesterday.", options: ["hadn't made", "didn't make", "doesn't make"], answer: "hadn't made", tip: "Yesterday indica un arrepentimiento del pasado: hadn't + participio." }
+      ]
+    },
+    {
+      id: "inversion-formal",
+      title: "Inversión y expresiones formales",
+      emoji: "🎩",
+      explanation: `<p>En inglés formal o para dar énfasis, algunas expresiones negativas o restrictivas van al <b>inicio</b> de la oración. Entonces se usa el <b>orden de pregunta</b>: auxiliar + sujeto + verbo. Esto se llama <b>inversión</b>.</p>
+<table>
+<tr><th>Normal</th><th>Con inversión</th></tr>
+<tr><td>I have never seen such a view.</td><td>Never have I seen such a view.</td></tr>
+<tr><td>She sings and she also dances.</td><td>Not only does she sing, but she also dances.</td></tr>
+<tr><td>I had hardly arrived when it started to rain.</td><td>Hardly had I arrived when it started to rain.</td></tr>
+<tr><td>I rarely eat out.</td><td>Rarely do I eat out.</td></tr>
+</table>
+<p>Si no hay auxiliar, agrega <b>do, does</b> o <b>did</b>, como en una pregunta. Fíjate que con <b>hardly</b> se usa <b>when</b>.</p>
+<p><b>Error típico:</b> mantener el orden normal: no digas "Never I have seen", sino <i>Never have I seen</i>. Tampoco "Not only she sings": lo correcto es <i>Not only does she sing</i>. No te preocupes: en la conversación diaria el orden normal está perfecto; la inversión es para textos formales o para sonar dramático.</p>`,
+      examples: [
+        ["Never have I seen such a beautiful sunset.", "Nunca he visto un atardecer tan hermoso."],
+        ["Not only is he smart, but he is also kind.", "No solo es inteligente, sino que también es amable."],
+        ["Hardly had we sat down when the phone rang.", "Apenas nos habíamos sentado cuando sonó el teléfono."],
+        ["Rarely do we see snow in this city.", "Rara vez vemos nieve en esta ciudad."],
+        ["Not only did she win, but she also broke the record.", "No solo ganó, sino que también rompió el récord."]
+      ],
+      exercises: [
+        { q: "Never ___ seen such a big dog.", options: ["have I", "I have", "I did"], answer: "have I", tip: "Con never al inicio, el auxiliar va antes del sujeto: have I." },
+        { q: "Not only ___ she speak English, but she also speaks Chinese.", options: ["does", "is", "do"], answer: "does", tip: "Si la oración no tiene auxiliar, se agrega does para hacer la inversión." },
+        { q: "Hardly had we arrived ___ it started to rain.", options: ["when", "than", "that"], answer: "when", tip: "La estructura correcta es hardly had... when." },
+        { q: "Rarely ___ my kids eat vegetables without complaining.", options: ["do", "does", "are"], answer: "do", tip: "My kids equivale a they, así que la inversión usa do." },
+        { q: "Not only ___ late, but he also forgot the tickets.", options: ["was he", "he was", "did he"], answer: "was he", tip: "Con el verbo be se invierte directamente: was he." },
+        { q: "Never ___ I forget this day.", options: ["will", "I will", "I'll"], answer: "will", tip: "Con never al principio, el auxiliar will va antes del sujeto." }
       ]
     }
   ]

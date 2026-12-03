@@ -1,4 +1,4 @@
-﻿// ================================================================
+// ================================================================
 //  Inglés en Familia: lógica de la app
 //  Todo el progreso se guarda en el navegador (localStorage).
 // ================================================================
@@ -254,22 +254,7 @@ function syncLabel() {
   return "🔄 Conectando…";
 }
 
-// ---------------- Administración (PIN) ----------------
-// El PIN evita que otros miembros de la familia (por ejemplo los niños) borren perfiles
-// o vean el enlace secreto. Se guarda solo su "huella" (hash), nunca el PIN en sí.
-let adminUntil = 0;          // hasta cuándo queda abierta la administración en este dispositivo
-let pinFails = 0;
-let pinBlockedUntil = 0;
-const ADMIN_MINUTES = 10;
-
-function hasPin() { return !!state.settings.pinHash; }
-function adminUnlocked() { return Date.now() < adminUntil; }
-function canAdmin() { return !hasPin() || adminUnlocked(); }
-function randomHex(bytes) { return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), b => b.toString(16).padStart(2, "0")).join(""); }
-async function hashPin(pin, salt) {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(salt + ":" + pin));
-  return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, "0")).join("");
-}
+// ---------------- Administración ----------------
 function touchProfile(p) { p.updatedAt = Date.now(); }
 
 // ---------------- Palabras y repaso espaciado ----------------
@@ -345,9 +330,32 @@ function speak(text) {
 // ================================================================
 function render() {
   const p = current();
-  // Pantallas protegidas: administración y, si la familia ya está conectada, el enlace secreto.
-  const locked = !canAdmin() && (view.name === "admin" || (view.name === "family" && state.family));
-  if (!session && !draft && locked) return renderPin();
+  document.body.dataset.level = p ? p.level : "";
+  renderScreen();
+  renderTabbar();
+}
+
+// Barra de navegación inferior (como en las apps del celular).
+const tabbar = document.createElement("nav");
+tabbar.className = "tabbar";
+tabbar.setAttribute("aria-label", "Navegación principal");
+document.body.appendChild(tabbar);
+tabbar.addEventListener("click", e => {
+  const b = e.target.closest("[data-to]");
+  if (b) go(b.dataset.to);
+});
+function renderTabbar() {
+  const show = !!current() && !session && !draft;
+  document.body.classList.toggle("has-tabbar", show);
+  if (!show) { tabbar.innerHTML = ""; return; }
+  const active = { lesson: "grammar", admin: "settings", family: "settings" }[view.name] || view.name;
+  const tabs = [["home", "🏠", "Inicio"], ["grammar", "📖", "Gramática"], ["badges", "🏅", "Logros"], ["ranking", "🏆", "Ranking"], ["settings", "⚙️", "Ajustes"]];
+  tabbar.innerHTML = tabs.map(([to, icon, label]) =>
+    `<button data-to="${to}" class="${active === to ? "active" : ""}" ${active === to ? 'aria-current="page"' : ""}><span class="tab-icon">${icon}</span><span class="tab-label">${label}</span></button>`).join("");
+}
+
+function renderScreen() {
+  const p = current();
   if (!p) {
     if (draft) return renderNewProfile();
     if (view.name === "family") return renderFamily();
@@ -515,69 +523,75 @@ function renderHome() {
   const lessons = lessonsOf(p.level);
   const lessonsDone = lessons.filter(l => (p.stats.lessons[l.id] || 0) >= LESSON_PASS).length;
 
+  const levelWordsList = levelWords(p.level);
+  const levelLearned = levelWordsList.filter(w => isLearned(p, w.key)).length;
+  const levelPct = Math.round((levelLearned / levelWordsList.length) * 100);
+
   const topics = level.topics.map(t => {
     const words = topicWords(p.level, t);
     const done = words.filter(w => isLearned(p, w.key)).length;
     const pct = Math.round((done / words.length) * 100);
     return `
-      <div class="card topic">
+      <div class="topic-card ${pct === 100 ? "complete" : ""}">
         <div class="topic-head">
           <span class="topic-emoji">${t.emoji}</span>
           <div class="info">
             <h3>${esc(t.name)}</h3>
-            <div class="muted">${done} de ${words.length} aprendidas</div>
+            <div class="topic-progress">
+              <div class="progress"><div style="width:${pct}%"></div></div>
+              <span class="muted">${pct === 100 ? "✅" : `${done}/${words.length}`}</span>
+            </div>
           </div>
         </div>
-        <div class="progress"><div style="width:${pct}%"></div></div>
-        <div class="btn-row topic-actions">
-          <button class="btn-secondary" data-action="startCards" data-topic="${t.id}">🃏 Tarjetas</button>
-          <button class="btn-primary" data-action="startQuiz" data-topic="${t.id}">✏️ Ejercicios</button>
-          ${Recognition ? `<button class="btn-secondary" data-action="startSpeak" data-topic="${t.id}">🎤 Hablar</button>` : ""}
+        <div class="topic-actions">
+          <button class="pill" data-action="startCards" data-topic="${t.id}">🃏 Tarjetas</button>
+          <button class="pill pill-primary" data-action="startQuiz" data-topic="${t.id}">✏️ Ejercicios</button>
+          ${Recognition ? `<button class="pill" data-action="startSpeak" data-topic="${t.id}">🎤 Hablar</button>` : ""}
         </div>
       </div>`;
   }).join("");
 
+  const greeting = (h => h < 12 ? "¡Buenos días" : h < 19 ? "¡Buenas tardes" : "¡Buenas noches")(new Date().getHours());
+
   app.innerHTML = `
-    <div class="topbar">
-      <div class="who">
-        <span class="avatar">${p.avatar}</span>
-        <div>
-          <h2 style="margin:0">¡Hola, ${esc(p.name)}!</h2>
+    <section class="hero">
+      <div class="hero-top">
+        <button class="hero-avatar" data-action="go" data-to="settings" aria-label="Ajustes de ${esc(p.name)}">${p.avatar}</button>
+        <div class="hero-hello">
+          <div class="hero-greeting">${greeting},</div>
+          <h1>${esc(p.name)}!</h1>
           <span class="level-chip">${p.level} · ${level.name}</span>
         </div>
+        <div class="goal-ring" style="--pct:${goalPct}" aria-label="Meta de hoy: ${xpToday} de ${DAILY_GOAL} XP">
+          <div><strong>${goalPct >= 100 ? "✅" : xpToday}</strong><span>${goalPct >= 100 ? "¡meta!" : `/${DAILY_GOAL} XP`}</span></div>
+        </div>
       </div>
-      <button class="btn-ghost" data-action="go" data-to="settings" aria-label="Ajustes">⚙️</button>
-    </div>
-
-    <div class="stats">
-      <div class="stat"><div class="value">🔥 ${streakOf(p)}</div><div class="label">días seguidos</div></div>
-      <div class="stat"><div class="value">⭐ ${p.xp}</div><div class="label">puntos XP</div></div>
-      <div class="stat"><div class="value">📚 ${learnedTotal(p)}</div><div class="label">aprendidas</div></div>
-    </div>
-
-    <div class="card">
-      <div style="display:flex;justify-content:space-between;margin-bottom:8px">
-        <strong>Meta de hoy</strong>
-        <span class="muted">${xpToday} / ${DAILY_GOAL} XP ${goalPct >= 100 ? "✅" : ""}</span>
+      <div class="hero-stats">
+        <div><strong>🔥 ${streakOf(p)}</strong><span>días seguidos</span></div>
+        <div><strong>⭐ ${p.xp}</strong><span>puntos XP</span></div>
+        <div><strong>📚 ${learnedTotal(p)}</strong><span>aprendidas</span></div>
       </div>
-      <div class="progress"><div style="width:${goalPct}%"></div></div>
-    </div>
-
-    <div class="btn-row topic-actions" style="margin-bottom:14px">
-      ${lessons.length ? `<button class="btn-secondary" data-action="go" data-to="grammar">📖 Gramática<br><span class="muted">${lessonsDone}/${lessons.length}</span></button>` : ""}
-      <button class="btn-secondary" data-action="go" data-to="badges">🏅 Logros<br><span class="muted">${p.badges.length}/${BADGES.length}</span></button>
-      <button class="btn-secondary" data-action="go" data-to="ranking">🏆 Ranking<br><span class="muted">${weekXpOf(p)} XP</span></button>
-    </div>
+    </section>
 
     ${due ? `
-    <div class="card">
-      <h3>🔄 Repaso del día</h3>
-      <p class="muted">Tienes ${due} palabra${due === 1 ? "" : "s"} para repasar. Repasar a tiempo es la clave para no olvidar.</p>
-      <button class="btn-primary btn-block" data-action="startReview">Repasar ahora</button>
-    </div>` : ""}
+    <button class="review-banner" data-action="startReview">
+      <span class="review-icon">🔄</span>
+      <span><strong>Repaso del día</strong><br><span class="muted">${due} palabra${due === 1 ? "" : "s"} para no olvidar</span></span>
+      <span class="review-go">›</span>
+    </button>` : ""}
 
-    <h3 style="margin:18px 4px 10px">Vocabulario del nivel ${p.level}</h3>
-    ${topics}`;
+    ${lessons.length ? `
+    <button class="review-banner grammar-banner" data-action="go" data-to="grammar">
+      <span class="review-icon">📖</span>
+      <span><strong>Gramática ${p.level}</strong><br><span class="muted">${lessonsDone} de ${lessons.length} lecciones aprobadas</span></span>
+      <span class="review-go">›</span>
+    </button>` : ""}
+
+    <div class="section-title">
+      <h2>Vocabulario ${p.level}</h2>
+      <span class="muted">${levelLearned}/${levelWordsList.length} · ${levelPct}%</span>
+    </div>
+    <div class="topics">${topics}</div>`;
 }
 
 // ---------- Ajustes del perfil ----------
@@ -597,46 +611,9 @@ function renderSettings() {
     </div>`;
 }
 
-// ---------- PIN de administrador ----------
-function renderPin() {
-  const back = current() ? "settings" : "profiles";
-  const blocked = Date.now() < pinBlockedUntil;
-  app.innerHTML = `
-    ${topbar("🔐 Solo administrador", back)}
-    <div class="card center">
-      <div style="font-size:3rem">🔒</div>
-      <p>Esta sección está protegida. Escribe el PIN de administrador.</p>
-      <input type="password" id="pinInput" inputmode="numeric" autocomplete="off" maxlength="8" placeholder="PIN" class="pin-input" ${blocked ? "disabled" : ""}>
-      ${view.pinError ? `<div class="feedback bad">${esc(view.pinError)}</div>` : ""}
-      <button class="btn-primary btn-block" data-action="unlockAdmin" ${blocked ? "disabled" : ""}>Entrar</button>
-    </div>
-    <p class="muted center">¿Olvidaste el PIN? El dueño de la cuenta de Supabase puede borrarlo (ver la guía de ayuda).</p>`;
-  if (!blocked) document.getElementById("pinInput").focus();
-}
-
 // ---------- Panel de administración ----------
 function renderAdmin() {
   const back = current() ? "settings" : "profiles";
-  const pinCard = hasPin() ? `
-    <div class="card">
-      <h3>🔑 PIN de administrador</h3>
-      <p class="tag ok">✅ Activo. La administración se cierra sola a los ${ADMIN_MINUTES} minutos.</p>
-      <details>
-        <summary>Cambiar PIN</summary>
-        <input type="password" id="pin1" inputmode="numeric" maxlength="8" placeholder="PIN nuevo (4 a 8 números)" autocomplete="new-password">
-        <input type="password" id="pin2" inputmode="numeric" maxlength="8" placeholder="Repite el PIN nuevo" autocomplete="new-password">
-        <button class="btn-secondary btn-block" data-action="setPin">Guardar PIN nuevo</button>
-      </details>
-      <button class="btn-ghost btn-block" data-action="lockAdmin" style="margin-top:8px">🔒 Cerrar administración ahora</button>
-    </div>` : `
-    <div class="card warn-card">
-      <h3>⚠️ Crea un PIN de administrador</h3>
-      <p class="muted">Sin PIN, cualquiera que use la app puede borrar perfiles o ver el enlace secreto de la familia. Elige 4 a 8 números que solo sepan los adultos.</p>
-      <input type="password" id="pin1" inputmode="numeric" maxlength="8" placeholder="PIN (4 a 8 números)" autocomplete="new-password">
-      <input type="password" id="pin2" inputmode="numeric" maxlength="8" placeholder="Repite el PIN" autocomplete="new-password">
-      <button class="btn-primary btn-block" data-action="setPin">Crear PIN</button>
-    </div>`;
-
   const people = state.profiles.map(p => `
     <div class="admin-row">
       <span class="avatar">${p.avatar}</span>
@@ -670,7 +647,6 @@ function renderAdmin() {
 
   app.innerHTML = `
     ${topbar("🔐 Administración", back)}
-    ${pinCard}
     <div class="card">
       <h3>👥 Personas</h3>
       ${people}
@@ -1101,7 +1077,13 @@ function renderResults() {
     <div class="badge new"><div class="badge-emoji">${b.emoji}</div><strong>${b.name}</strong><div class="muted">${b.desc}</div></div>`).join("");
   const back = session.type === "grammar" ? "grammar" : "home";
 
+  const confetti = pct >= 0.6
+    ? `<div class="confetti" aria-hidden="true">${Array.from({ length: 24 }, (_, i) =>
+        `<span style="left:${Math.round(Math.random() * 100)}%;animation-delay:${(Math.random() * 0.6).toFixed(2)}s;animation-duration:${(1.6 + Math.random() * 1.2).toFixed(2)}s">${["🎉", "⭐", "✨", "🎊", "💜", "💚"][i % 6]}</span>`).join("")}</div>`
+    : "";
+
   app.innerHTML = `
+    ${confetti}
     <div class="result-emoji">${emoji}</div>
     <h1 class="center">${msg}</h1>
     <p class="center muted">${session.right} de ${total} ${label}</p>
@@ -1165,7 +1147,6 @@ const actions = {
   },
   syncNow() { syncNow(); render(); },
   leaveFamily() {
-    if (!canAdmin()) return go("admin");
     if (!confirm("¿Desconectar este dispositivo? El progreso se queda en este dispositivo y en la nube, pero ya no se sincronizará aquí.")) return;
     state.family = null;
     syncStatus = { state: "idle" };
@@ -1175,39 +1156,7 @@ const actions = {
   go(d) { go(d.to); },
   setLevel(d) { current().level = d.v; save(); render(); },
   // ----- Administración -----
-  async unlockAdmin() {
-    if (Date.now() < pinBlockedUntil) return;
-    const input = document.getElementById("pinInput");
-    const pin = input.value.trim();
-    if (!pin) return input.focus();
-    const ok = (await hashPin(pin, state.settings.pinSalt)) === state.settings.pinHash;
-    if (ok) {
-      pinFails = 0;
-      adminUntil = Date.now() + ADMIN_MINUTES * 60000;
-      view.pinError = null;
-    } else {
-      pinFails++;
-      if (pinFails >= 5) { pinBlockedUntil = Date.now() + 60000; pinFails = 0; setTimeout(render, 60000); }
-      view.pinError = Date.now() < pinBlockedUntil ? "Demasiados intentos. Espera un minuto." : "PIN incorrecto.";
-    }
-    render();
-  },
-  lockAdmin() { adminUntil = 0; go(current() ? "settings" : "profiles"); },
-  async setPin() {
-    if (!canAdmin()) return render();
-    const a = document.getElementById("pin1").value.trim();
-    const b = document.getElementById("pin2").value.trim();
-    if (!/^\d{4,8}$/.test(a)) return alert("El PIN debe tener entre 4 y 8 números.");
-    if (a !== b) return alert("Los dos PIN no coinciden.");
-    const salt = randomHex(16);
-    state.settings = { pinHash: await hashPin(a, salt), pinSalt: salt, updatedAt: Date.now() };
-    adminUntil = Date.now() + ADMIN_MINUTES * 60000;
-    save(false);
-    alert("PIN guardado. Apúntalo en un lugar seguro.");
-    render();
-  },
   adminReset(d) {
-    if (!canAdmin()) return render();
     const p = state.profiles.find(x => x.id === d.id);
     if (!p || !confirm(`¿Reiniciar el progreso de ${p.name}? Se borrarán sus puntos, palabras aprendidas y logros.`)) return;
     Object.assign(p, { xp: 0, todayXp: 0, weekXp: 0, streak: 0, lastActive: null, xpDate: null, week: null, cards: {}, badges: [], stats: null });
@@ -1217,7 +1166,6 @@ const actions = {
     render();
   },
   adminDelete(d) {
-    if (!canAdmin()) return render();
     const p = state.profiles.find(x => x.id === d.id);
     if (!p || !confirm(`¿Borrar el perfil de ${p.name}? Se perderá todo su progreso en todos los dispositivos.`)) return;
     state.profiles = state.profiles.filter(x => x.id !== p.id);
@@ -1227,7 +1175,7 @@ const actions = {
     render();
   },
   async rotateFamily() {
-    if (!canAdmin() || !state.family) return render();
+    if (!state.family) return render();
     if (!confirm("¿Cambiar el código de la familia? Todos los dispositivos tendrán que volver a conectarse con el enlace nuevo.")) return;
     const newCode = newFamilyCode();
     try {
@@ -1252,7 +1200,7 @@ const actions = {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   },
-  pickBackup() { if (canAdmin()) document.getElementById("restoreFile").click(); },
+  pickBackup() { document.getElementById("restoreFile").click(); },
   openLesson(d) { go("lesson", { id: d.id }); },
   startCards(d) { startCards(d.topic); },
   startQuiz(d) { startQuiz(d.topic); },
@@ -1309,18 +1257,15 @@ app.addEventListener("keydown", e => {
   if (e.target.id === "name") actions.saveProfile();
   if (e.target.id === "answer") actions.checkType();
   if (e.target.id === "familyCode") actions.joinFamily();
-  if (e.target.id === "pinInput") actions.unlockAdmin();
 });
 
 app.addEventListener("change", async e => {
   const el = e.target;
   if (el.classList.contains("admin-level")) {
-    if (!canAdmin()) return render();
     const p = state.profiles.find(x => x.id === el.dataset.id);
     if (p && LEVELS[el.value]) { p.level = el.value; touchProfile(p); save(false); }
   }
   if (el.id === "restoreFile" && el.files[0]) {
-    if (!canAdmin()) return render();
     const file = el.files[0];
     el.value = "";
     if (file.size > 3_000_000) return alert("Ese archivo es demasiado grande para ser una copia de esta app.");

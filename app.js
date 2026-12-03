@@ -9,19 +9,30 @@ const LEARNED_BOX = 3;                  // desde esta caja se cuenta como palabr
 const DAILY_GOAL = 50;                  // XP por día
 const AVATARS = ["🦊", "🐼", "🐯", "🐸", "🦁", "🐨", "🐙", "🦄", "🐶", "🐱"];
 const QUIZ_XP = 10;
+const SPEAK_XP = 5;
+const QUIZ_SIZE = 10;
+const LESSON_PASS = 4;                  // respuestas correctas (de 6) para aprobar una lección
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const HAS_GRAMMAR = typeof GRAMMAR !== "undefined";
 
 const app = document.getElementById("app");
 let state = loadState();
-let session = null;   // sesión de estudio en curso
-let draft = null;     // perfil que se está creando
+let session = null;          // práctica en curso
+let draft = null;            // perfil que se está creando
+let view = { name: "home" }; // pantalla actual fuera de una práctica
 
 // ---------------- Utilidades ----------------
 function loadState() {
-  try {
-    return JSON.parse(localStorage.getItem(STORE_KEY)) || { profiles: [], currentId: null };
-  } catch {
-    return { profiles: [], currentId: null };
-  }
+  let s;
+  try { s = JSON.parse(localStorage.getItem(STORE_KEY)); } catch { s = null; }
+  s = s || { profiles: [], currentId: null };
+  s.profiles.forEach(ensureProfile);
+  return s;
+}
+function ensureProfile(p) {
+  p.stats = Object.assign({ sessions: 0, quizzes: 0, perfect: 0, lessons: {}, speakOk: 0, bestStreak: p.streak || 0 }, p.stats || {});
+  p.badges = p.badges || [];
+  p.cards = p.cards || {};
 }
 function save() { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
 
@@ -43,7 +54,32 @@ function shuffle(arr) {
   }
   return a;
 }
+function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+
+// Normaliza un texto para comparar respuestas: minúsculas, sin signos, espacios simples.
+function norm(s) {
+  return String(s).toLowerCase().replace(/[’`]/g, "'").replace(/[^a-z0-9' ]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function levenshtein(a, b) {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return row[b.length];
+}
+function similarity(heard, target) {
+  const a = norm(heard), b = norm(target);
+  if (!a || !b) return 0;
+  if (a === b || (" " + a + " ").includes(" " + b + " ")) return 1;
+  return 1 - levenshtein(a, b) / Math.max(a.length, b.length);
+}
 
 // ---------------- Perfil actual ----------------
 function current() { return state.profiles.find(p => p.id === state.currentId) || null; }
@@ -58,6 +94,7 @@ function addXp(p, amount) {
   if (p.lastActive !== t) {
     p.streak = p.lastActive === yesterday() ? p.streak + 1 : 1;
     p.lastActive = t;
+    p.stats.bestStreak = Math.max(p.stats.bestStreak, p.streak);
   }
   if (p.xpDate !== t) { p.xpDate = t; p.todayXp = 0; }
   p.xp += amount;
@@ -75,6 +112,7 @@ function findTopic(level, id) { return LEVELS[level].topics.find(t => t.id === i
 function cardOf(p, key) { return p.cards[key]; }
 function isDue(card) { return card && card.due <= today(); }
 function isLearned(p, key) { const c = cardOf(p, key); return !!c && c.box >= LEARNED_BOX; }
+function learnedTotal(p) { return Object.values(p.cards).filter(c => c.box >= LEARNED_BOX).length; }
 
 function grade(p, key, knew) {
   const c = p.cards[key] || { box: 0, due: today() };
@@ -82,10 +120,36 @@ function grade(p, key, knew) {
   c.due = addDays(INTERVALS[c.box]);
   p.cards[key] = c;
 }
+function dueWords(p, level) { return levelWords(level).filter(w => isDue(cardOf(p, w.key))); }
 
-function dueWords(p, level) {
-  return levelWords(level).filter(w => isDue(cardOf(p, w.key)));
+// ---------------- Gramática ----------------
+function lessonsOf(level) { return HAS_GRAMMAR ? GRAMMAR[level] || [] : []; }
+function findLesson(id) {
+  if (!HAS_GRAMMAR) return null;
+  for (const l of LEVEL_ORDER) {
+    const found = (GRAMMAR[l] || []).find(x => x.id === id);
+    if (found) return found;
+  }
+  return null;
 }
+function lessonsPassed(p) { return Object.values(p.stats.lessons).filter(s => s >= LESSON_PASS).length; }
+
+// ---------------- Logros ----------------
+const BADGES = [
+  { id: "first", emoji: "👣", name: "Primer paso", desc: "Completa tu primera práctica", test: p => p.stats.sessions >= 1 },
+  { id: "streak3", emoji: "🔥", name: "En racha", desc: "Practica 3 días seguidos", test: p => p.stats.bestStreak >= 3 },
+  { id: "streak7", emoji: "🌟", name: "Una semana", desc: "Practica 7 días seguidos", test: p => p.stats.bestStreak >= 7 },
+  { id: "streak30", emoji: "🏆", name: "Imparable", desc: "Practica 30 días seguidos", test: p => p.stats.bestStreak >= 30 },
+  { id: "words25", emoji: "📗", name: "Coleccionista", desc: "Aprende 25 palabras", test: p => learnedTotal(p) >= 25 },
+  { id: "words100", emoji: "📚", name: "Biblioteca", desc: "Aprende 100 palabras", test: p => learnedTotal(p) >= 100 },
+  { id: "words250", emoji: "🧠", name: "Diccionario andante", desc: "Aprende 250 palabras", test: p => learnedTotal(p) >= 250 },
+  { id: "perfect", emoji: "💯", name: "Perfecto", desc: "Termina unos ejercicios sin errores", test: p => p.stats.perfect >= 1 },
+  { id: "grammar1", emoji: "📖", name: "Estudioso", desc: "Aprueba una lección de gramática", test: p => lessonsPassed(p) >= 1 },
+  { id: "grammar8", emoji: "🎓", name: "Gramático", desc: "Aprueba 8 lecciones de gramática", test: p => lessonsPassed(p) >= 8 },
+  { id: "speak10", emoji: "🎤", name: "Buena pronunciación", desc: "Pronuncia bien 10 palabras", test: p => p.stats.speakOk >= 10 },
+  { id: "speak50", emoji: "🗣️", name: "Como nativo", desc: "Pronuncia bien 50 palabras", test: p => p.stats.speakOk >= 50 },
+  { id: "xp1000", emoji: "⭐", name: "Mil puntos", desc: "Consigue 1000 XP", test: p => p.xp >= 1000 },
+];
 
 // ---------------- Voz (pronunciación) ----------------
 let voices = [];
@@ -111,8 +175,25 @@ function speak(text) {
 function render() {
   const p = current();
   if (!p) return draft ? renderNewProfile() : renderProfiles();
-  if (session) return session.type === "cards" ? renderCard() : renderQuiz();
+  if (session) {
+    if (session.i >= session.list.length) {
+      if (!session.finished) finishSession();
+      return renderResults();
+    }
+    if (session.type === "cards") return renderCard();
+    if (session.type === "speak") return renderSpeak();
+    return renderQuiz();
+  }
+  if (view.name === "settings") return renderSettings();
+  if (view.name === "grammar") return renderGrammarList();
+  if (view.name === "lesson") return renderLesson(view.id);
+  if (view.name === "badges") return renderBadges();
   renderHome();
+}
+function go(name, extra) { view = Object.assign({ name }, extra || {}); render(); window.scrollTo(0, 0); }
+
+function topbar(title, backTo) {
+  return `<div class="topbar"><h2>${title}</h2><button class="btn-ghost" data-action="go" data-to="${backTo}">Volver</button></div>`;
 }
 
 // ---------- Elegir perfil ----------
@@ -137,14 +218,17 @@ function renderProfiles() {
 }
 
 // ---------- Crear perfil ----------
-function renderNewProfile() {
-  const avatars = AVATARS.map(a =>
-    `<button class="${a === draft.avatar ? "selected" : ""}" data-action="draftAvatar" data-v="${a}" aria-label="Avatar ${a}">${a}</button>`).join("");
-  const levels = LEVEL_ORDER.map(l => `
-    <button class="level-option ${l === draft.level ? "selected" : ""}" data-action="draftLevel" data-v="${l}">
+function levelButtons(selected, action) {
+  return LEVEL_ORDER.map(l => `
+    <button class="level-option ${l === selected ? "selected" : ""}" data-action="${action}" data-v="${l}">
       <strong>${l} · ${LEVELS[l].name}</strong>
       <span class="muted">${LEVELS[l].description}</span>
     </button>`).join("");
+}
+
+function renderNewProfile() {
+  const avatars = AVATARS.map(a =>
+    `<button class="${a === draft.avatar ? "selected" : ""}" data-action="draftAvatar" data-v="${a}" aria-label="Avatar ${a}">${a}</button>`).join("");
 
   app.innerHTML = `
     <div class="topbar">
@@ -157,7 +241,7 @@ function renderNewProfile() {
       <label class="field">Avatar</label>
       <div class="avatar-picker">${avatars}</div>
       <label class="field">Nivel de inglés</label>
-      <div class="level-options">${levels}</div>
+      <div class="level-options">${levelButtons(draft.level, "draftLevel")}</div>
       <button class="btn-primary btn-block" data-action="saveProfile">Empezar</button>
     </div>`;
   const input = document.getElementById("name");
@@ -171,8 +255,9 @@ function renderHome() {
   const level = LEVELS[p.level];
   const xpToday = todayXp(p);
   const goalPct = Math.min(100, Math.round((xpToday / DAILY_GOAL) * 100));
-  const learned = levelWords(p.level).filter(w => isLearned(p, w.key)).length;
   const due = dueWords(p, p.level).length;
+  const lessons = lessonsOf(p.level);
+  const lessonsDone = lessons.filter(l => (p.stats.lessons[l.id] || 0) >= LESSON_PASS).length;
 
   const topics = level.topics.map(t => {
     const words = topicWords(p.level, t);
@@ -188,9 +273,10 @@ function renderHome() {
           </div>
         </div>
         <div class="progress"><div style="width:${pct}%"></div></div>
-        <div class="btn-row">
+        <div class="btn-row topic-actions">
           <button class="btn-secondary" data-action="startCards" data-topic="${t.id}">🃏 Tarjetas</button>
           <button class="btn-primary" data-action="startQuiz" data-topic="${t.id}">✏️ Ejercicios</button>
+          ${Recognition ? `<button class="btn-secondary" data-action="startSpeak" data-topic="${t.id}">🎤 Hablar</button>` : ""}
         </div>
       </div>`;
   }).join("");
@@ -204,13 +290,13 @@ function renderHome() {
           <span class="level-chip">${p.level} · ${level.name}</span>
         </div>
       </div>
-      <button class="btn-ghost" data-action="settings" aria-label="Ajustes">⚙️</button>
+      <button class="btn-ghost" data-action="go" data-to="settings" aria-label="Ajustes">⚙️</button>
     </div>
 
     <div class="stats">
       <div class="stat"><div class="value">🔥 ${streakOf(p)}</div><div class="label">días seguidos</div></div>
       <div class="stat"><div class="value">⭐ ${p.xp}</div><div class="label">puntos XP</div></div>
-      <div class="stat"><div class="value">📚 ${learned}</div><div class="label">aprendidas</div></div>
+      <div class="stat"><div class="value">📚 ${learnedTotal(p)}</div><div class="label">aprendidas</div></div>
     </div>
 
     <div class="card">
@@ -221,6 +307,11 @@ function renderHome() {
       <div class="progress"><div style="width:${goalPct}%"></div></div>
     </div>
 
+    <div class="btn-row" style="margin-bottom:14px">
+      ${lessons.length ? `<button class="btn-secondary" data-action="go" data-to="grammar">📖 Gramática <span class="muted">${lessonsDone}/${lessons.length}</span></button>` : ""}
+      <button class="btn-secondary" data-action="go" data-to="badges">🏅 Logros <span class="muted">${p.badges.length}/${BADGES.length}</span></button>
+    </div>
+
     ${due ? `
     <div class="card">
       <h3>🔄 Repaso del día</h3>
@@ -228,28 +319,19 @@ function renderHome() {
       <button class="btn-primary btn-block" data-action="startReview">Repasar ahora</button>
     </div>` : ""}
 
-    <h3 style="margin:18px 4px 10px">Temas del nivel ${p.level}</h3>
+    <h3 style="margin:18px 4px 10px">Vocabulario del nivel ${p.level}</h3>
     ${topics}`;
 }
 
 // ---------- Ajustes del perfil ----------
 function renderSettings() {
   const p = current();
-  const levels = LEVEL_ORDER.map(l => `
-    <button class="level-option ${l === p.level ? "selected" : ""}" data-action="setLevel" data-v="${l}">
-      <strong>${l} · ${LEVELS[l].name}</strong>
-      <span class="muted">${LEVELS[l].description}</span>
-    </button>`).join("");
-
   app.innerHTML = `
-    <div class="topbar">
-      <h2>Ajustes de ${esc(p.name)}</h2>
-      <button class="btn-ghost" data-action="home">Volver</button>
-    </div>
+    ${topbar("Ajustes de " + esc(p.name), "home")}
     <div class="card">
       <label class="field">Cambiar nivel</label>
       <p class="muted">Tu progreso en cada nivel se conserva aunque cambies.</p>
-      <div class="level-options">${levels}</div>
+      <div class="level-options">${levelButtons(p.level, "setLevel")}</div>
     </div>
     <div class="card">
       <button class="btn-secondary btn-block" data-action="switchProfile" style="margin-bottom:10px">👥 Cambiar de persona</button>
@@ -257,26 +339,66 @@ function renderSettings() {
     </div>`;
 }
 
-// ---------- Tarjetas (flashcards) ----------
-function startCards(topicId) {
+// ---------- Gramática ----------
+function renderGrammarList() {
   const p = current();
-  const words = topicWords(p.level, findTopic(p.level, topicId));
-  const due = words.filter(w => isDue(cardOf(p, w.key)));
-  const fresh = words.filter(w => !cardOf(p, w.key));
-  let items = shuffle(due).concat(shuffle(fresh));
-  if (!items.length) items = shuffle(words); // todo al día: práctica libre
-  session = { type: "cards", items: items.slice(0, 10), i: 0, flipped: false, right: 0, xp: 0 };
-  render();
+  const items = lessonsOf(p.level).map(l => {
+    const best = p.stats.lessons[l.id];
+    const status = best === undefined ? `<span class="muted">Sin hacer</span>`
+      : best >= LESSON_PASS ? `<span class="tag ok">✅ Aprobada · ${best}/${l.exercises.length}</span>`
+      : `<span class="tag">Mejor resultado: ${best}/${l.exercises.length}</span>`;
+    return `
+      <button class="profile-btn" data-action="openLesson" data-id="${l.id}">
+        <span class="avatar">${l.emoji}</span>
+        <span><span class="name">${esc(l.title)}</span><br>${status}</span>
+      </button>`;
+  }).join("");
+  app.innerHTML = `
+    ${topbar("📖 Gramática · " + p.level, "home")}
+    <p class="muted">Lee la explicación y luego practica. Se aprueba con ${LESSON_PASS} respuestas correctas.</p>
+    <div class="profile-list">${items}</div>`;
 }
 
-function startReview() {
-  const p = current();
-  session = { type: "cards", items: shuffle(dueWords(p, p.level)).slice(0, 20), i: 0, flipped: false, right: 0, xp: 0 };
-  render();
+function renderLesson(id) {
+  const l = findLesson(id);
+  if (!l) return go("grammar");
+  const examples = l.examples.map(([en, es]) => `
+    <li class="example-row">
+      <button class="speak-btn small" data-action="speak" data-text="${esc(en)}" aria-label="Escuchar">🔊</button>
+      <span><b>${esc(en)}</b><br><span class="muted">${esc(es)}</span></span>
+    </li>`).join("");
+  app.innerHTML = `
+    ${topbar(l.emoji + " " + esc(l.title), "grammar")}
+    <div class="card lesson">${l.explanation}</div>
+    <div class="card">
+      <h3>Ejemplos</h3>
+      <ul class="examples">${examples}</ul>
+    </div>
+    <button class="btn-primary btn-block" data-action="startGrammar" data-id="${l.id}">✏️ Practicar (${l.exercises.length} preguntas)</button>`;
 }
 
+// ---------- Logros ----------
+function renderBadges() {
+  const p = current();
+  const items = BADGES.map(b => {
+    const got = p.badges.includes(b.id);
+    return `<div class="badge ${got ? "" : "locked"}">
+      <div class="badge-emoji">${b.emoji}</div>
+      <strong>${b.name}</strong>
+      <div class="muted">${b.desc}</div>
+    </div>`;
+  }).join("");
+  app.innerHTML = `
+    ${topbar("🏅 Logros", "home")}
+    <p class="muted">Llevas ${p.badges.length} de ${BADGES.length}.</p>
+    <div class="badges">${items}</div>`;
+}
+
+// ================================================================
+//  Prácticas
+// ================================================================
 function sessionHeader() {
-  const total = session.items ? session.items.length : session.questions.length;
+  const total = session.list.length;
   const pct = Math.round((session.i / total) * 100);
   return `
     <div class="session-top">
@@ -285,10 +407,29 @@ function sessionHeader() {
       <span class="muted">${Math.min(session.i + 1, total)}/${total}</span>
     </div>`;
 }
+function newSession(type, list, extra) {
+  session = Object.assign({ type, list, i: 0, right: 0, xp: 0, finished: false }, extra || {});
+  render();
+  window.scrollTo(0, 0);
+}
+
+// ---------- Tarjetas ----------
+function startCards(topicId) {
+  const p = current();
+  const words = topicWords(p.level, findTopic(p.level, topicId));
+  const due = words.filter(w => isDue(cardOf(p, w.key)));
+  const fresh = words.filter(w => !cardOf(p, w.key));
+  let items = shuffle(due).concat(shuffle(fresh));
+  if (!items.length) items = shuffle(words); // todo al día: práctica libre
+  newSession("cards", items.slice(0, 10), { flipped: false });
+}
+function startReview() {
+  const p = current();
+  newSession("cards", shuffle(dueWords(p, p.level)).slice(0, 20), { flipped: false });
+}
 
 function renderCard() {
-  if (session.i >= session.items.length) return renderResults();
-  const w = session.items[session.i];
+  const w = session.list[session.i];
   const back = session.flipped ? `
       <div class="translation">${esc(w.es)}</div>
       <div class="example">"${esc(w.ex)}"</div>
@@ -312,7 +453,7 @@ function renderCard() {
 
 function cardAnswer(knew) {
   const p = current();
-  const w = session.items[session.i];
+  const w = session.list[session.i];
   grade(p, w.key, knew);
   const xp = knew ? 5 : 1;
   addXp(p, xp);
@@ -325,90 +466,155 @@ function cardAnswer(knew) {
   render();
 }
 
-// ---------- Ejercicios (quiz) ----------
+// ---------- Ejercicios de vocabulario ----------
 function pickOptions(correct, pool, field) {
   const others = shuffle(pool.filter(w => w[field] !== correct[field])).map(w => w[field]);
   const unique = [...new Set(others)].slice(0, 3);
   return shuffle([correct[field], ...unique]);
 }
-
 function blankSentence(w) {
   const idx = w.ex.toLowerCase().indexOf(w.en.toLowerCase());
   if (idx < 0) return null;
   return w.ex.slice(0, idx) + "_____" + w.ex.slice(idx + w.en.length);
 }
+function orderTokens(sentence) {
+  const tokens = sentence.replace(/[.?!]+$/, "").split(/\s+/);
+  if (tokens.length < 3 || tokens.length > 9) return null;
+  if (tokens[0] !== "I" && !tokens[0].startsWith("I'")) tokens[0] = tokens[0][0].toLowerCase() + tokens[0].slice(1);
+  return tokens;
+}
 
-function buildQuestion(w, pool) {
-  const types = ["en-es", "es-en", "listen"];
-  if (blankSentence(w)) types.push("fill");
-  const type = types[Math.floor(Math.random() * types.length)];
-  const field = type === "es-en" || type === "fill" ? "en" : "es";
-  return { type, word: w, options: pickOptions(w, pool, field), answer: w[field], chosen: null };
+function wordQuestion(w, pool) {
+  const kinds = ["en-es", "es-en", "listen", "dictation"];
+  if (blankSentence(w)) kinds.push("fill", "fill");
+  if (orderTokens(w.ex)) kinds.push("order");
+  const kind = pick(kinds);
+  const base = { word: w, done: false, ok: null, full: w.ex };
+
+  if (kind === "order") {
+    const answer = orderTokens(w.ex);
+    return Object.assign(base, {
+      kind: "order",
+      prompt: `<div class="muted">Ordena la frase</div><div class="muted">(${esc(w.en)} = ${esc(w.es)})</div>`,
+      answer,
+      tokens: shuffle(answer.map((t, id) => ({ t, id }))),
+      picked: [],
+    });
+  }
+  if (kind === "dictation") {
+    return Object.assign(base, {
+      kind: "type",
+      prompt: `<div class="muted">Escucha y escribe la palabra en inglés</div>
+        <div style="margin:14px 0"><button class="speak-btn speak-big" data-action="speak" data-text="${esc(w.en)}" aria-label="Escuchar">🔊</button></div>`,
+      answer: w.en,
+      speakOnShow: w.en,
+      value: "",
+    });
+  }
+  const field = kind === "es-en" || kind === "fill" ? "en" : "es";
+  const prompts = {
+    "en-es": `<div class="muted">¿Qué significa?</div><div class="prompt">${esc(w.en)}</div>
+      <button class="speak-btn" data-action="speak" data-text="${esc(w.en)}">🔊 Escuchar</button>`,
+    "es-en": `<div class="muted">¿Cómo se dice en inglés?</div><div class="prompt">${esc(w.es)}</div>`,
+    "listen": `<div class="muted">Escucha y elige el significado</div>
+      <div style="margin:14px 0"><button class="speak-btn speak-big" data-action="speak" data-text="${esc(w.en)}" aria-label="Escuchar">🔊</button></div>`,
+    "fill": `<div class="muted">Completa la frase</div><div class="sentence">${esc(blankSentence(w))}</div><div class="muted">(${esc(w.es)})</div>`,
+  };
+  return Object.assign(base, {
+    kind: "choice",
+    prompt: prompts[kind],
+    options: pickOptions(w, pool, field),
+    answer: w[field],
+    speakOnShow: kind === "en-es" || kind === "listen" ? w.en : null,
+  });
 }
 
 function startQuiz(topicId) {
   const p = current();
   const words = topicWords(p.level, findTopic(p.level, topicId));
   const pool = levelWords(p.level);
-  session = { type: "quiz", questions: shuffle(words).map(w => buildQuestion(w, pool)), i: 0, right: 0, xp: 0 };
-  render();
+  newSession("quiz", shuffle(words).slice(0, QUIZ_SIZE).map(w => wordQuestion(w, pool)));
 }
 
+// ---------- Ejercicios de gramática ----------
+function startGrammar(id) {
+  const l = findLesson(id);
+  const list = shuffle(l.exercises).map(ex => ({
+    kind: "choice",
+    prompt: `<div class="muted">Elige la opción correcta</div><div class="sentence">${esc(ex.q.replace("___", "_____"))}</div>`,
+    options: shuffle(ex.options),
+    answer: ex.answer,
+    tip: ex.tip,
+    full: ex.q.replace("___", ex.answer),
+    done: false, ok: null,
+  }));
+  newSession("grammar", list, { lessonId: id });
+}
+
+// ---------- Pantalla de pregunta (vocabulario y gramática) ----------
 function renderQuiz() {
-  if (session.i >= session.questions.length) return renderResults();
-  const q = session.questions[session.i];
-  const w = q.word;
-  let prompt = "";
-  if (q.type === "en-es") {
-    prompt = `<div class="muted">¿Qué significa?</div>
-      <div class="prompt">${esc(w.en)}</div>
-      <button class="speak-btn" data-action="speak" data-text="${esc(w.en)}">🔊 Escuchar</button>`;
-  } else if (q.type === "es-en") {
-    prompt = `<div class="muted">¿Cómo se dice en inglés?</div>
-      <div class="prompt">${esc(w.es)}</div>`;
-  } else if (q.type === "listen") {
-    prompt = `<div class="muted">Escucha y elige el significado</div>
-      <div style="margin:14px 0"><button class="speak-btn speak-big" data-action="speak" data-text="${esc(w.en)}" aria-label="Escuchar">🔊</button></div>`;
+  const q = session.list[session.i];
+  let body = "";
+
+  if (q.kind === "choice") {
+    body = `<div class="options">${q.options.map((o, idx) => {
+      let cls = "option";
+      if (q.done && o === q.answer) cls += " correct";
+      else if (q.done && o === q.chosen) cls += " wrong";
+      return `<button class="${cls}" data-action="choose" data-idx="${idx}" ${q.done ? "disabled" : ""}>${esc(o)}</button>`;
+    }).join("")}</div>`;
+  } else if (q.kind === "order") {
+    const chosen = q.picked.map((id, pos) => {
+      const t = q.tokens.find(x => x.id === id).t;
+      return `<button class="chip" data-action="unpickWord" data-pos="${pos}" ${q.done ? "disabled" : ""}>${esc(t)}</button>`;
+    }).join("");
+    const pool = q.tokens.map(t => q.picked.includes(t.id)
+      ? `<span class="chip used">${esc(t.t)}</span>`
+      : `<button class="chip" data-action="pickWord" data-id="${t.id}" ${q.done ? "disabled" : ""}>${esc(t.t)}</button>`).join("");
+    body = `
+      <div class="order-answer ${q.done ? (q.ok ? "correct" : "wrong") : ""}">${chosen || `<span class="muted">Toca las palabras en orden</span>`}</div>
+      <div class="order-pool">${pool}</div>
+      ${q.done ? "" : `<button class="btn-primary btn-block" data-action="checkOrder" ${q.picked.length < q.tokens.length ? "disabled" : ""}>Comprobar</button>`}`;
   } else {
-    prompt = `<div class="muted">Completa la frase</div>
-      <div class="sentence">${esc(blankSentence(w))}</div>
-      <div class="muted">(${esc(w.es)})</div>`;
+    body = `
+      <input type="text" id="answer" class="${q.done ? (q.ok ? "correct" : "wrong") : ""}" value="${esc(q.value)}"
+        placeholder="Escribe aquí…" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" ${q.done ? "disabled" : ""}>
+      ${q.done ? "" : `<button class="btn-primary btn-block" data-action="checkType">Comprobar</button>`}`;
   }
 
-  const answered = q.chosen !== null;
-  const options = q.options.map((o, idx) => {
-    let cls = "option";
-    if (answered && o === q.answer) cls += " correct";
-    else if (answered && o === q.chosen) cls += " wrong";
-    return `<button class="${cls}" data-action="quizAnswer" data-idx="${idx}" ${answered ? "disabled" : ""}>${esc(o)}</button>`;
-  }).join("");
-
-  const ok = q.chosen === q.answer;
-  const feedback = answered ? `
-    <div class="feedback ${ok ? "ok" : "bad"}">
-      <strong>${ok ? "¡Correcto! +" + QUIZ_XP + " XP" : "Casi… la respuesta es: " + esc(q.answer)}</strong><br>
-      <span>${esc(w.en)} = ${esc(w.es)}</span><br>
-      <em>"${esc(w.ex)}"</em>
-      <button class="speak-btn" data-action="speak" data-text="${esc(w.ex)}" style="margin-top:8px">🔊 Frase</button>
-    </div>
-    <button class="btn-primary btn-block" data-action="nextQuestion">Continuar</button>` : "";
+  let feedback = "";
+  if (q.done) {
+    const head = q.ok ? `¡Correcto! +${QUIZ_XP} XP` : `Casi… la respuesta es: ${esc(q.kind === "order" ? q.full : q.answer)}`;
+    const detail = q.word ? `<span>${esc(q.word.en)} = ${esc(q.word.es)}</span><br>` : `<span>${esc(q.tip || "")}</span><br>`;
+    feedback = `
+      <div class="feedback ${q.ok ? "ok" : "bad"}">
+        <strong>${head}</strong><br>${detail}
+        <em>"${esc(q.full)}"</em>
+        <button class="speak-btn" data-action="speak" data-text="${esc(q.full)}" style="margin-top:8px">🔊 Frase</button>
+      </div>
+      <button class="btn-primary btn-block" data-action="nextQuestion">Continuar</button>`;
+  }
 
   app.innerHTML = `
     ${sessionHeader()}
-    <div class="question">${prompt}</div>
-    <div class="options">${options}</div>
+    <div class="question">${q.prompt}</div>
+    ${body}
     ${feedback}`;
 
-  if (!answered && !q.spoken && (q.type === "listen" || q.type === "en-es")) { q.spoken = true; speak(w.en); }
+  if (q.kind === "type" && !q.done) {
+    const input = document.getElementById("answer");
+    input.addEventListener("input", () => { q.value = input.value; });
+    input.focus();
+  }
+  if (!q.done && !q.spoken && q.speakOnShow) { q.spoken = true; speak(q.speakOnShow); }
 }
 
-function quizAnswer(idx) {
-  const q = session.questions[session.i];
-  if (q.chosen !== null) return;
-  q.chosen = q.options[idx];
+function markAnswer(ok) {
+  const q = session.list[session.i];
   const p = current();
-  const ok = q.chosen === q.answer;
-  grade(p, q.word.key, ok);
+  q.done = true;
+  q.ok = ok;
+  if (q.word) grade(p, q.word.key, ok);
   if (ok) {
     session.right++;
     session.xp += QUIZ_XP;
@@ -419,21 +625,145 @@ function quizAnswer(idx) {
   render();
 }
 
-// ---------- Resultados ----------
+// ---------- Pronunciación con micrófono ----------
+function startSpeak(topicId) {
+  const p = current();
+  const words = topicWords(p.level, findTopic(p.level, topicId));
+  newSession("speak", shuffle(words).slice(0, 8), { phrase: false, status: null, gotIt: false });
+}
+
+function speakTarget() {
+  const w = session.list[session.i];
+  return session.phrase ? w.ex : w.en;
+}
+
+function renderSpeak() {
+  const w = session.list[session.i];
+  const target = speakTarget();
+  const st = session.status;
+  let status = `<p class="muted center">Pulsa el micrófono y di la ${session.phrase ? "frase" : "palabra"} en voz alta.</p>`;
+  if (st === "listening") status = `<p class="center listening">🎙️ Te escucho…</p>`;
+  else if (st && st.error) status = `<div class="feedback bad">${esc(st.error)}</div>`;
+  else if (st) status = `
+    <div class="feedback ${st.ok ? "ok" : "bad"}">
+      <strong>${st.ok ? "¡Muy bien! Se entendió perfecto 👏" : "Casi… inténtalo otra vez"}</strong><br>
+      Te entendí: <em>"${esc(st.heard || "…")}"</em>
+    </div>`;
+
+  app.innerHTML = `
+    ${sessionHeader()}
+    <div class="flashcard" style="cursor:default">
+      <div class="muted">Di en voz alta:</div>
+      <div class="${session.phrase ? "sentence" : "word"}">${esc(target)}</div>
+      <div class="muted">${esc(w.es)}</div>
+      <button class="speak-btn" data-action="speak" data-text="${esc(target)}">🔊 Escuchar primero</button>
+    </div>
+    <div class="center" style="margin-bottom:14px">
+      <button class="mic-btn ${st === "listening" ? "active" : ""}" data-action="listen" aria-label="Hablar" ${st === "listening" ? "disabled" : ""}>🎤</button>
+    </div>
+    ${status}
+    <div class="btn-row">
+      <button class="btn-secondary" data-action="togglePhrase">${session.phrase ? "Solo la palabra" : "Probar con la frase"}</button>
+      <button class="btn-primary" data-action="nextSpeak">${session.gotIt ? "Siguiente →" : "Saltar"}</button>
+    </div>`;
+}
+
+function listen() {
+  const s = session;
+  const target = speakTarget();
+  let rec;
+  try { rec = new Recognition(); } catch { s.status = { error: "Tu navegador no permite usar el micrófono aquí." }; return render(); }
+  rec.lang = "en-US";
+  rec.interimResults = false;
+  rec.maxAlternatives = 5;
+  speechSynthesis && speechSynthesis.cancel();
+
+  rec.onresult = e => {
+    if (session !== s) return;
+    const alts = Array.from(e.results[0]).map(a => a.transcript);
+    let best = { text: alts[0], score: 0 };
+    alts.forEach(t => { const sc = similarity(t, target); if (sc > best.score) best = { text: t, score: sc }; });
+    const ok = best.score >= 0.75;
+    s.status = { ok, heard: ok ? best.text : alts[0] };
+    if (ok && !s.gotIt) {
+      const p = current();
+      s.gotIt = true;
+      s.right++;
+      s.xp += SPEAK_XP;
+      addXp(p, SPEAK_XP);
+      p.stats.speakOk++;
+      save();
+      if (navigator.vibrate) navigator.vibrate(30);
+    }
+    render();
+  };
+  rec.onerror = e => {
+    if (session !== s) return;
+    const msgs = {
+      "not-allowed": "Necesito permiso para usar el micrófono. Permítelo en el candado de la barra de direcciones.",
+      "service-not-allowed": "Necesito permiso para usar el micrófono.",
+      "no-speech": "No te escuché. Acércate al micrófono e inténtalo de nuevo.",
+      "network": "El reconocimiento de voz necesita conexión a internet.",
+      "audio-capture": "No encuentro ningún micrófono.",
+    };
+    s.status = { error: msgs[e.error] || "No se pudo escuchar. Inténtalo de nuevo." };
+    render();
+  };
+  rec.onend = () => {
+    if (session !== s || s.status !== "listening") return;
+    s.status = { error: "No te escuché. Inténtalo de nuevo." };
+    render();
+  };
+  s.status = "listening";
+  render();
+  rec.start();
+}
+
+// ---------- Fin de la práctica y resultados ----------
+function finishSession() {
+  const p = current();
+  session.finished = true;
+  p.stats.sessions++;
+  if (session.type === "quiz") {
+    p.stats.quizzes++;
+    if (session.right === session.list.length) p.stats.perfect++;
+  }
+  if (session.type === "grammar") {
+    p.stats.lessons[session.lessonId] = Math.max(p.stats.lessons[session.lessonId] || 0, session.right);
+    if (session.right === session.list.length) p.stats.perfect++;
+  }
+  session.newBadges = BADGES.filter(b => !p.badges.includes(b.id) && b.test(p));
+  session.newBadges.forEach(b => p.badges.push(b.id));
+  save();
+}
+
 function renderResults() {
-  const total = session.items ? session.items.length : session.questions.length;
+  const total = session.list.length;
   const pct = total ? session.right / total : 0;
   const emoji = pct >= 0.9 ? "🏆" : pct >= 0.6 ? "🎉" : "💪";
   const msg = pct >= 0.9 ? "¡Excelente trabajo!" : pct >= 0.6 ? "¡Muy bien!" : "¡Sigue practicando, vas mejorando!";
+  const label = session.type === "speak" ? "bien pronunciadas" : "correctas";
+  let extra = "";
+  if (session.type === "grammar") {
+    extra = session.right >= LESSON_PASS
+      ? `<div class="feedback ok center"><strong>✅ ¡Lección aprobada!</strong></div>`
+      : `<div class="feedback bad center">Necesitas ${LESSON_PASS} correctas para aprobar. Repasa la explicación e inténtalo otra vez.</div>`;
+  }
+  const badges = (session.newBadges || []).map(b => `
+    <div class="badge new"><div class="badge-emoji">${b.emoji}</div><strong>${b.name}</strong><div class="muted">${b.desc}</div></div>`).join("");
+  const back = session.type === "grammar" ? "grammar" : "home";
+
   app.innerHTML = `
     <div class="result-emoji">${emoji}</div>
     <h1 class="center">${msg}</h1>
-    <p class="center muted">${session.right} de ${total} correctas</p>
+    <p class="center muted">${session.right} de ${total} ${label}</p>
+    ${extra}
     <div class="stats" style="grid-template-columns:repeat(2,1fr)">
       <div class="stat"><div class="value">⭐ +${session.xp}</div><div class="label">XP ganados</div></div>
       <div class="stat"><div class="value">🔥 ${streakOf(current())}</div><div class="label">días seguidos</div></div>
     </div>
-    <button class="btn-primary btn-block" data-action="home">Volver al inicio</button>`;
+    ${badges ? `<h3 class="center">🏅 ¡Nuevo logro!</h3><div class="badges" style="margin-bottom:14px">${badges}</div>` : ""}
+    <button class="btn-primary btn-block" data-action="endSession" data-to="${back}">${back === "grammar" ? "Volver a gramática" : "Volver al inicio"}</button>`;
 }
 
 // ================================================================
@@ -448,16 +778,18 @@ const actions = {
     const name = draft.name.trim();
     if (!name) { const i = document.getElementById("name"); i.focus(); i.style.borderColor = "var(--bad)"; return; }
     const p = { id: uid(), name, avatar: draft.avatar, level: draft.level, xp: 0, todayXp: 0, xpDate: null, streak: 0, lastActive: null, cards: {} };
+    ensureProfile(p);
     state.profiles.push(p);
     state.currentId = p.id;
     draft = null;
+    view = { name: "home" };
     save();
     render();
   },
-  pickProfile(d) { state.currentId = d.id; save(); render(); },
+  pickProfile(d) { state.currentId = d.id; view = { name: "home" }; save(); render(); },
   switchProfile() { state.currentId = null; save(); render(); },
-  settings() { renderSettings(); },
-  setLevel(d) { current().level = d.v; save(); renderSettings(); },
+  go(d) { go(d.to); },
+  setLevel(d) { current().level = d.v; save(); render(); },
   deleteProfile() {
     const p = current();
     if (!confirm(`¿Borrar el perfil de ${p.name}? Se perderá todo su progreso.`)) return;
@@ -466,32 +798,60 @@ const actions = {
     save();
     render();
   },
-  home() { session = null; render(); window.scrollTo(0, 0); },
+  openLesson(d) { go("lesson", { id: d.id }); },
   startCards(d) { startCards(d.topic); },
   startQuiz(d) { startQuiz(d.topic); },
+  startSpeak(d) { startSpeak(d.topic); },
+  startGrammar(d) { startGrammar(d.id); },
   startReview() { startReview(); },
   flip() { if (!session.flipped) { session.flipped = true; render(); } },
   cardAnswer(d) { cardAnswer(d.knew === "1"); },
-  quizAnswer(d) { quizAnswer(Number(d.idx)); },
-  nextQuestion() { session.i++; render(); },
+  choose(d) {
+    const q = session.list[session.i];
+    if (q.done) return;
+    q.chosen = q.options[Number(d.idx)];
+    markAnswer(q.chosen === q.answer);
+  },
+  pickWord(d) { session.list[session.i].picked.push(Number(d.id)); render(); },
+  unpickWord(d) { session.list[session.i].picked.splice(Number(d.pos), 1); render(); },
+  checkOrder() {
+    const q = session.list[session.i];
+    const built = q.picked.map(id => q.tokens.find(x => x.id === id).t).join(" ");
+    markAnswer(norm(built) === norm(q.answer.join(" ")));
+  },
+  checkType() {
+    const q = session.list[session.i];
+    const input = document.getElementById("answer");
+    q.value = input.value;
+    if (!q.value.trim()) { input.focus(); return; }
+    markAnswer(norm(q.value) === norm(q.answer));
+  },
+  nextQuestion() { session.i++; render(); window.scrollTo(0, 0); },
+  listen() { listen(); },
+  togglePhrase() { session.phrase = !session.phrase; session.status = null; render(); },
+  nextSpeak() { session.i++; session.status = null; session.gotIt = false; session.phrase = false; render(); },
   speak(d) { speak(d.text); },
+  endSession(d) { session = null; go(d.to); },
   quitSession() {
     if (session.i > 0 && !confirm("¿Salir? Lo que ya respondiste queda guardado.")) return;
+    const back = session.type === "grammar" ? "lesson" : "home";
+    const id = session.lessonId;
     session = null;
-    render();
+    go(back, { id });
   },
 };
 
 app.addEventListener("click", e => {
   const el = e.target.closest("[data-action]");
   if (!el || el.disabled) return;
-  e.stopPropagation();
   const fn = actions[el.dataset.action];
   if (fn) fn(el.dataset);
 });
 
 app.addEventListener("keydown", e => {
-  if (e.key === "Enter" && e.target.id === "name") actions.saveProfile();
+  if (e.key !== "Enter") return;
+  if (e.target.id === "name") actions.saveProfile();
+  if (e.target.id === "answer") actions.checkType();
 });
 
 // ---------------- Modo sin conexión (PWA) ----------------

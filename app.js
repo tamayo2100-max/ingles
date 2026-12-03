@@ -1,4 +1,4 @@
-// ================================================================
+﻿// ================================================================
 //  Inglés en Familia: lógica de la app
 //  Todo el progreso se guarda en el navegador (localStorage).
 // ================================================================
@@ -128,7 +128,7 @@ function renderProfiles() {
 
   app.innerHTML = `
     <div class="center" style="margin:24px 0 20px">
-      <div style="font-size:3rem">🇬🇧</div>
+      <div style="font-size:3rem">🎓</div>
       <h1>Inglés en Familia</h1>
       <p class="muted">${state.profiles.length ? "¿Quién va a practicar hoy?" : "Crea un perfil para cada persona de la familia."}</p>
     </div>

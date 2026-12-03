@@ -1,6 +1,6 @@
-// Service worker: guarda la app en el dispositivo para que funcione sin internet.
+﻿// Service worker: guarda la app en el dispositivo para que funcione sin internet.
 // Cuando cambies cualquier archivo, sube el número de versión para que los celulares se actualicen.
-const VERSION = "v1";
+const VERSION = "v2";
 const CACHE = "ingles-familia-" + VERSION;
 const FILES = [
   "./",

@@ -20,6 +20,7 @@ const app = document.getElementById("app");
 let state;                   // se carga al final del archivo, cuando todo está definido
 let session = null;          // práctica en curso
 let draft = null;            // perfil que se está creando
+let justJoined = false;      // acaba de entrar con el enlace de la familia
 let view = { name: "home" }; // pantalla actual fuera de una práctica
 
 // ---------------- Utilidades ----------------
@@ -512,8 +513,15 @@ function renderProfiles() {
       <h1>Inglés en Familia</h1>
       <p class="muted">${state.profiles.length ? "¿Quién va a practicar hoy?" : "Crea un perfil para cada persona de la familia."}</p>
     </div>
+    ${justJoined ? `
+    <div class="card welcome-card">
+      <h3>🎉 ¡Ya estás en la familia!</h3>
+      <p>¿Es tu primera vez? Crea tu perfil con el botón de abajo.</p>
+      <p class="muted">Si ya tenías un perfil (por ejemplo en otro celular o en la PC), tócalo en la lista.</p>
+      <button class="btn-primary btn-block" data-action="newProfile">＋ Crear mi perfil</button>
+    </div>` : ""}
     <div class="profile-list">${list}</div>
-    <button class="btn-primary btn-block" data-action="newProfile" style="margin-bottom:10px">＋ Agregar persona</button>
+    ${justJoined ? "" : `<button class="btn-primary btn-block" data-action="newProfile" style="margin-bottom:10px">＋ Agregar persona</button>`}
     ${state.profiles.length > 1 ? `<button class="btn-secondary btn-block" data-action="go" data-to="ranking" style="margin-bottom:10px">🏆 Ranking de la semana</button>` : ""}
     ${familyButton()}
     <button class="btn-ghost btn-block" data-action="go" data-to="admin" style="margin-top:8px">🔐 Administración</button>`;
@@ -1350,7 +1358,7 @@ const actions = {
     render();
   },
   pickProfile(d) { state.currentId = d.id; view = { name: "home" }; writeLocal(); render(); ping(); },
-  switchProfile() { state.currentId = null; view = { name: "profiles" }; writeLocal(); render(); ping(); },
+  switchProfile() { justJoined = false; state.currentId = null; view = { name: "profiles" }; writeLocal(); render(); ping(); },
   async createFamily() {
     const token = await adminToken();
     if (!token) { alert("Tu sesión de administrador terminó. Vuelve a entrar."); return go("login"); }
@@ -1413,6 +1421,8 @@ const actions = {
     const code = input.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (code.length < 20) { input.focus(); input.style.borderColor = "var(--bad)"; return; }
     state.family = code;
+    view = { name: "home" };
+    justJoined = !current();
     writeLocal();
     syncStatus = { state: "idle" };
     input.blur();
@@ -1603,7 +1613,8 @@ const joinMatch = location.hash.match(/familia=([A-Za-z0-9]+)/);
 if (joinMatch) {
   if (SYNC_ON) {
     state.family = joinMatch[1].toUpperCase();
-    view = { name: "family" };
+    view = { name: "home" };   // directo a elegir o crear el perfil
+    justJoined = !current();
     writeLocal();
   }
   history.replaceState(null, "", location.pathname);

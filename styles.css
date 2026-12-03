@@ -474,3 +474,7 @@ summary { cursor: pointer; color: var(--primary); font-weight: 600; padding: 8px
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .confetti { display: none; }
 }
+
+/* ---------- Bienvenida al entrar con el enlace de la familia ---------- */
+.welcome-card { border: 2px solid var(--primary); background: var(--primary-soft); animation: pop 0.4s ease-out; }
+.welcome-card p { margin-bottom: 10px; }

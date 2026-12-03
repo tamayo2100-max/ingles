@@ -800,6 +800,7 @@ function renderOverview() {
         <p class="muted">Último cambio: ${ago(f.updated_at, now)}</p>
         <h4>Personas</h4>${profRows}
         <h4>Dispositivos</h4>${devRows}
+        ${/^[0-9a-f]{32}$/.test(f.id) ? `<button class="btn-danger btn-block small" style="margin-top:12px" data-action="deleteFamily" data-id="${f.id}" data-name="${name}" data-people="${profs.length}">🗑️ Borrar familia</button>` : ""}
       </div>`;
   }).join("") || `<div class="card"><p class="muted">Todavía no hay familias creadas.</p></div>`;
 
@@ -1383,6 +1384,23 @@ const actions = {
     }
     adminBusy = false;
     if (view.name === "overview") render();
+  },
+  async deleteFamily(d) {
+    const people = Number(d.people) || 0;
+    const msg = people
+      ? `¿Borrar ${d.name}? Tiene ${people} persona(s): se borrará su progreso guardado en la nube y sus dispositivos quedarán desconectados. Esto no se puede deshacer.`
+      : `¿Borrar ${d.name}? No tiene personas. Esto no se puede deshacer.`;
+    if (!confirm(msg)) return;
+    if (people && prompt('Para confirmar, escribe BORRAR:') !== "BORRAR") return;
+    const token = await adminToken();
+    if (!token) { adminError = "Tu sesión terminó. Vuelve a entrar."; return go("login"); }
+    try {
+      await rpc("admin_delete_family", { p_id: d.id }, token);
+    } catch {
+      alert("No se pudo borrar la familia. Revisa tu conexión a internet e inténtalo de nuevo.");
+      return;
+    }
+    actions.loadOverview();
   },
   openOverview() { adminData = null; adminError = ""; go("overview"); },
   async adminLogout() {

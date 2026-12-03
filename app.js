@@ -173,15 +173,97 @@ let syncing = false;
 let syncAgain = false;
 let syncStatus = { state: "idle" };
 
-async function rpc(fn, body) {
+const API = SYNC_ON ? SYNC_URL.replace(/\/$/, "") : "";
+// token: sesión del administrador (solo para las funciones de administrador).
+async function rpc(fn, body, token) {
   const headers = { "Content-Type": "application/json", apikey: SYNC_KEY };
-  if (SYNC_KEY.startsWith("eyJ")) headers.Authorization = "Bearer " + SYNC_KEY; // claves "anon" antiguas
-  const res = await fetch(SYNC_URL.replace(/\/$/, "") + "/rest/v1/rpc/" + fn, {
+  if (token) headers.Authorization = "Bearer " + token;
+  else if (SYNC_KEY.startsWith("eyJ")) headers.Authorization = "Bearer " + SYNC_KEY; // claves "anon" antiguas
+  const res = await fetch(API + "/rest/v1/rpc/" + fn, {
     method: "POST", headers, body: JSON.stringify(body),
   });
   if (!res.ok) throw new Error("HTTP " + res.status);
   const text = await res.text();
   return text ? JSON.parse(text) : null;
+}
+
+// ---------------- Sesión del administrador (Supabase Auth) ----------------
+// Se guarda solo mientras la app está abierta (sessionStorage): al cerrarla hay que volver a entrar.
+const ADMIN_KEY = "ingles-admin-session";
+let adminSession = (() => {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(ADMIN_KEY));
+    return s && typeof s.access_token === "string" && typeof s.refresh_token === "string" ? s : null;
+  } catch { return null; }
+})();
+function storeAdminSession(r) {
+  adminSession = {
+    access_token: r.access_token,
+    refresh_token: r.refresh_token,
+    expires_at: Number(r.expires_at) || Math.floor(Date.now() / 1000) + (Number(r.expires_in) || 3600),
+  };
+  sessionStorage.setItem(ADMIN_KEY, JSON.stringify(adminSession));
+}
+function clearAdminSession() { adminSession = null; adminData = null; sessionStorage.removeItem(ADMIN_KEY); }
+async function authRequest(grant, body) {
+  const res = await fetch(API + "/auth/v1/token?grant_type=" + grant, {
+    method: "POST", headers: { "Content-Type": "application/json", apikey: SYNC_KEY }, body: JSON.stringify(body),
+  });
+  if (!res.ok) { const e = new Error("HTTP " + res.status); e.status = res.status; throw e; }
+  return res.json();
+}
+async function adminLogin(email, password) {
+  storeAdminSession(await authRequest("password", { email, password }));
+  let ok = false;
+  try { ok = await rpc("is_admin", {}, adminSession.access_token) === true; } catch { }
+  if (!ok) { await adminLogout(); const e = new Error("no admin"); e.notAdmin = true; throw e; }
+}
+// Devuelve un token válido (lo renueva si está por vencer) o null si la sesión terminó.
+async function adminToken() {
+  if (!adminSession) return null;
+  if (adminSession.expires_at - 60 > Date.now() / 1000) return adminSession.access_token;
+  try { storeAdminSession(await authRequest("refresh_token", { refresh_token: adminSession.refresh_token })); }
+  catch (e) { if (e.status) clearAdminSession(); return null; }
+  return adminSession.access_token;
+}
+async function adminLogout() {
+  const token = adminSession && adminSession.access_token;
+  clearAdminSession();
+  if (token) {
+    try { await fetch(API + "/auth/v1/logout", { method: "POST", headers: { apikey: SYNC_KEY, Authorization: "Bearer " + token } }); } catch { }
+  }
+}
+
+// ---------------- Presencia: "este dispositivo está conectado" ----------------
+let adminData = null;   // datos del panel general
+let adminBusy = false;
+let adminError = "";
+function deviceId() {
+  let id = localStorage.getItem("ingles-device");
+  if (!id || !/^[A-Za-z0-9]{10,64}$/.test(id)) {
+    const chars = "abcdefghijkmnpqrstuvwxyz23456789";
+    id = Array.from(crypto.getRandomValues(new Uint8Array(20)), b => chars[b % chars.length]).join("");
+    localStorage.setItem("ingles-device", id);
+  }
+  return id;
+}
+function platformName() {
+  const ua = navigator.userAgent;
+  const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? "iPad"
+    : /Android/.test(ua) ? (/Mobile/.test(ua) ? "Celular Android" : "Tablet Android")
+    : /Windows/.test(ua) ? "PC Windows" : /Macintosh/.test(ua) ? "Mac" : /CrOS/.test(ua) ? "Chromebook" : /Linux/.test(ua) ? "PC Linux" : "Otro";
+  const installed = window.matchMedia && window.matchMedia("(display-mode: standalone)").matches;
+  return os + (installed ? " · app instalada" : " · navegador");
+}
+async function ping() {
+  if (!SYNC_ON || !state.family || document.visibilityState !== "visible" || !navigator.onLine) return;
+  const p = current();
+  try {
+    await rpc("ping", {
+      p_code: state.family, p_device: deviceId(),
+      p_profile_id: p ? p.id : null, p_profile_name: p ? p.name : null, p_platform: platformName(),
+    });
+  } catch { }
 }
 
 // Une los datos de la nube con los de este dispositivo: por cada persona gana la versión más reciente.
@@ -222,7 +304,18 @@ async function syncNow() {
       if (!session) render();
       return;
     }
-    if (remote && typeof remote === "object") mergeRemote(remote);
+    if (!remote || typeof remote !== "object") {
+      // El código no existe: la app es solo con invitación.
+      state.family = null;
+      syncStatus = { state: "idle" };
+      writeLocal();
+      syncing = false;
+      syncAgain = false;
+      alert("Ese código de familia no existe. Revisa el enlace o pídele uno nuevo al administrador.");
+      if (!session) render();
+      return;
+    }
+    mergeRemote(remote);
     await rpc("save_family", { p_code: state.family, p_data: familyPayload() });
     syncStatus = { state: "ok", at: Date.now() };
     writeLocal();
@@ -345,16 +438,24 @@ tabbar.addEventListener("click", e => {
   if (b) go(b.dataset.to);
 });
 function renderTabbar() {
-  const show = !!current() && !session && !draft;
+  const show = !!current() && !session && !draft && !gated();
   document.body.classList.toggle("has-tabbar", show);
   if (!show) { tabbar.innerHTML = ""; return; }
-  const active = { lesson: "grammar", admin: "settings", family: "settings" }[view.name] || view.name;
+  const active = { lesson: "grammar", admin: "settings", family: "settings", login: "settings", overview: "settings" }[view.name] || view.name;
   const tabs = [["home", "🏠", "Inicio"], ["grammar", "📖", "Gramática"], ["badges", "🏅", "Logros"], ["ranking", "🏆", "Ranking"], ["settings", "⚙️", "Ajustes"]];
   tabbar.innerHTML = tabs.map(([to, icon, label]) =>
     `<button data-to="${to}" class="${active === to ? "active" : ""}" ${active === to ? 'aria-current="page"' : ""}><span class="tab-icon">${icon}</span><span class="tab-label">${label}</span></button>`).join("");
 }
 
+function gated() { return SYNC_ON && !state.family && !adminSession; }
 function renderScreen() {
+  // App solo con invitación: sin familia (y sin ser administrador) solo se puede unir con un código.
+  if (gated()) {
+    if (view.name === "login") return renderLogin();
+    return renderInvite();
+  }
+  if (!session && view.name === "login") return renderLogin();
+  if (!session && view.name === "overview") return renderOverview();
   const p = current();
   if (!p) {
     if (draft) return renderNewProfile();
@@ -449,13 +550,13 @@ function renderFamily() {
         <h3>¿Para qué sirve?</h3>
         <p class="muted">Guarda el progreso en la nube: cada persona ve su avance igual en la PC y en el celular, y el ranking muestra a toda la familia.</p>
       </div>
-      <div class="card">
-        <h3>¿Es el primer dispositivo?</h3>
-        <p class="muted">Crea la familia aquí y luego comparte el enlace con los demás.</p>
+      ${adminSession ? `<div class="card">
+        <h3>🛡️ Crear una familia nueva</h3>
+        <p class="muted">Como administrador puedes crear la familia aquí y luego compartir el enlace con los demás.</p>
         <button class="btn-primary btn-block" data-action="createFamily">Crear familia</button>
-      </div>
+      </div>` : ""}
       <div class="card">
-        <h3>¿Ya alguien la creó?</h3>
+        <h3>¿Ya tienes un enlace o código?</h3>
         <p class="muted">Abre el enlace que te enviaron, o escribe aquí el código de familia:</p>
         <input type="text" id="familyCode" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false">
         <button class="btn-secondary btn-block" data-action="joinFamily">Unirme</button>
@@ -611,9 +712,139 @@ function renderSettings() {
     </div>`;
 }
 
+// ---------- Invitación (sin familia) ----------
+function renderInvite() {
+  app.innerHTML = `
+    <div class="center" style="margin:24px 0 20px">
+      <div style="font-size:3rem">🎓</div>
+      <h1>Inglés en Familia</h1>
+      <p class="muted">Esta app es privada: para usarla necesitas la invitación de tu familia.</p>
+    </div>
+    <div class="card">
+      <h3>📩 ¿Te enviaron un enlace?</h3>
+      <p class="muted">Ábrelo en este dispositivo y entrarás directo. También puedes escribir aquí el código de familia:</p>
+      <input type="text" id="familyCode" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false">
+      <button class="btn-primary btn-block" data-action="joinFamily">Unirme a mi familia</button>
+    </div>
+    <button class="btn-ghost btn-block" data-action="go" data-to="login">🛡️ Soy el administrador</button>`;
+}
+
+// ---------- Login del administrador ----------
+function renderLogin() {
+  const back = state.family ? "admin" : "family";
+  app.innerHTML = `
+    ${topbar("🛡️ Administrador", back)}
+    <div class="card">
+      <p class="muted">Entra con el correo y la contraseña de administrador que creaste en Supabase.</p>
+      <form id="loginForm" novalidate>
+        <label class="field" for="adminEmail">Correo</label>
+        <input type="email" id="adminEmail" autocomplete="username" required>
+        <label class="field" for="adminPass">Contraseña</label>
+        <input type="password" id="adminPass" autocomplete="current-password" required>
+        <p class="login-error" id="loginError" role="alert">${esc(adminError)}</p>
+        <button type="submit" class="btn-primary btn-block" ${adminBusy ? "disabled" : ""}>${adminBusy ? "Entrando…" : "Entrar"}</button>
+      </form>
+    </div>`;
+}
+
+// ---------- Panel general del administrador ----------
+function ago(iso, nowMs) {
+  const s = Math.max(0, Math.round((nowMs - Date.parse(iso)) / 1000));
+  if (!isFinite(s)) return "—";
+  if (s < 120) return "ahora";
+  if (s < 3600) return `hace ${Math.round(s / 60)} min`;
+  if (s < 86400) return `hace ${Math.round(s / 3600)} h`;
+  const d = Math.round(s / 86400);
+  return d === 1 ? "ayer" : `hace ${d} días`;
+}
+const ONLINE_MS = 2 * 60 * 1000;
+function renderOverview() {
+  if (!adminSession) { view = { name: "login" }; return renderLogin(); }
+  const head = topbar("🛡️ Panel general", "admin");
+  if (!adminData) {
+    app.innerHTML = `${head}<div class="card center">${adminError ? `<p>⚠️ ${esc(adminError)}</p><button class="btn-secondary" data-action="loadOverview">Reintentar</button>` : `<p class="muted">Cargando…</p>`}</div>`;
+    if (!adminBusy && !adminError) actions.loadOverview();
+    return;
+  }
+  const now = Date.parse(adminData.now) || Date.now();
+  const families = Array.isArray(adminData.families) ? adminData.families : [];
+  let people = 0, devices = 0;
+  const online = [];
+  const famHtml = families.map((f, i) => {
+    const profs = cleanProfiles(f.profiles);
+    const devs = (Array.isArray(f.devices) ? f.devices : []).filter(d => d && typeof d.last_seen === "string");
+    people += profs.length;
+    devices += devs.length;
+    const name = `Familia ${i + 1} · ${esc(String(f.hint || "").slice(0, 4))}…`;
+    devs.forEach(d => { if (now - Date.parse(d.last_seen) < ONLINE_MS) online.push({ d, fam: name }); });
+    const profRows = profs.map(p => `
+      <div class="ov-row">
+        <span class="avatar">${p.avatar}</span>
+        <span class="ov-main"><strong>${esc(p.name)}</strong><br>
+          <span class="muted">${p.level} · ⭐ ${p.xp} XP · 🔥 ${streakOf(p)} · ${learnedTotal(p)} palabras</span></span>
+        <span class="muted ov-side">${p.lastActive ? (p.lastActive === today() ? "practicó hoy" : "última vez " + esc(p.lastActive)) : "sin practicar"}</span>
+      </div>`).join("") || `<p class="muted">Sin personas todavía.</p>`;
+    const devRows = devs.map(d => {
+      const on = now - Date.parse(d.last_seen) < ONLINE_MS;
+      return `
+      <div class="ov-row">
+        <span class="dot ${on ? "on" : ""}" aria-hidden="true"></span>
+        <span class="ov-main">${esc(String(d.platform || "Dispositivo"))}<br>
+          <span class="muted">${d.profile_name ? "Usando: " + esc(String(d.profile_name)) : "En la pantalla de perfiles"}</span></span>
+        <span class="muted ov-side">${on ? "🟢 conectado" : ago(d.last_seen, now)}</span>
+      </div>`;
+    }).join("") || `<p class="muted">Ningún dispositivo se ha conectado desde que se activó el panel.</p>`;
+    return `
+      <div class="card">
+        <h3>👨‍👩‍👧 ${name}</h3>
+        <p class="muted">Último cambio: ${ago(f.updated_at, now)}</p>
+        <h4>Personas</h4>${profRows}
+        <h4>Dispositivos</h4>${devRows}
+      </div>`;
+  }).join("") || `<div class="card"><p class="muted">Todavía no hay familias creadas.</p></div>`;
+
+  const onlineHtml = online.length
+    ? online.map(({ d, fam }) => `
+      <div class="ov-row"><span class="dot on" aria-hidden="true"></span>
+        <span class="ov-main"><strong>${esc(String(d.profile_name || "Sin perfil elegido"))}</strong><br>
+        <span class="muted">${esc(String(d.platform || ""))} · ${fam}</span></span></div>`).join("")
+    : `<p class="muted">Nadie tiene la app abierta en este momento.</p>`;
+
+  app.innerHTML = `
+    ${head}
+    <div class="ov-stats">
+      <div class="ov-stat"><strong>${families.length}</strong><span>familias</span></div>
+      <div class="ov-stat"><strong>${people}</strong><span>personas</span></div>
+      <div class="ov-stat"><strong>${devices}</strong><span>dispositivos</span></div>
+      <div class="ov-stat"><strong>${online.length}</strong><span>conectados</span></div>
+    </div>
+    <div class="card">
+      <h3>🟢 Conectados ahora</h3>
+      ${onlineHtml}
+    </div>
+    ${famHtml}
+    <p class="muted">Solo aparecen los dispositivos conectados a una familia. Como la app es solo con invitación, nadie más puede guardar datos.</p>
+    <div class="btn-row">
+      <button class="btn-secondary" data-action="loadOverview" ${adminBusy ? "disabled" : ""}>🔄 Actualizar</button>
+      <button class="btn-danger" data-action="adminLogout">Cerrar sesión</button>
+    </div>`;
+}
+
 // ---------- Panel de administración ----------
 function renderAdmin() {
   const back = current() ? "settings" : "profiles";
+  const adminCard = !SYNC_ON ? "" : adminSession ? `
+    <div class="card">
+      <h3>🛡️ Sesión de administrador</h3>
+      <p class="muted">Ves todas las familias, sus personas y quién está conectado ahora.</p>
+      <button class="btn-primary btn-block" data-action="openOverview" style="margin-bottom:10px">🛡️ Panel general</button>
+      <button class="btn-ghost btn-block" data-action="adminLogout">Cerrar sesión</button>
+    </div>` : `
+    <div class="card">
+      <h3>🛡️ Administrador</h3>
+      <p class="muted">Entra con tu cuenta para ver todas las familias y quién está conectado.</p>
+      <button class="btn-secondary btn-block" data-action="go" data-to="login">Entrar como administrador</button>
+    </div>`;
   const people = state.profiles.map(p => `
     <div class="admin-row">
       <span class="avatar">${p.avatar}</span>
@@ -647,6 +878,7 @@ function renderAdmin() {
 
   app.innerHTML = `
     ${topbar("🔐 Administración", back)}
+    ${adminCard}
     <div class="card">
       <h3>👥 Personas</h3>
       ${people}
@@ -1116,14 +1348,47 @@ const actions = {
     save();
     render();
   },
-  pickProfile(d) { state.currentId = d.id; view = { name: "home" }; writeLocal(); render(); },
-  switchProfile() { state.currentId = null; view = { name: "profiles" }; writeLocal(); render(); },
-  createFamily() {
-    state.family = newFamilyCode();
+  pickProfile(d) { state.currentId = d.id; view = { name: "home" }; writeLocal(); render(); ping(); },
+  switchProfile() { state.currentId = null; view = { name: "profiles" }; writeLocal(); render(); ping(); },
+  async createFamily() {
+    const token = await adminToken();
+    if (!token) { alert("Tu sesión de administrador terminó. Vuelve a entrar."); return go("login"); }
+    const code = newFamilyCode();
+    try {
+      await rpc("create_family", { p_code: code, p_data: familyPayload() }, token);
+    } catch {
+      alert("No se pudo crear la familia. Revisa tu conexión a internet e inténtalo de nuevo.");
+      return;
+    }
+    state.family = code;
     writeLocal();
     syncStatus = { state: "idle" };
     render();
     syncNow();
+    ping();
+  },
+  async loadOverview() {
+    if (adminBusy) return;
+    adminBusy = true;
+    adminError = "";
+    if (adminData) render();
+    try {
+      const token = await adminToken();
+      if (!token) { adminBusy = false; adminError = "Tu sesión terminó. Vuelve a entrar."; return go("login"); }
+      adminData = await rpc("admin_overview", {}, token);
+      if (!adminData || typeof adminData !== "object") throw new Error("vacío");
+    } catch {
+      adminData = null;
+      adminError = navigator.onLine ? "No se pudo cargar el panel." : "Sin internet.";
+    }
+    adminBusy = false;
+    if (view.name === "overview") render();
+  },
+  openOverview() { adminData = null; adminError = ""; go("overview"); },
+  async adminLogout() {
+    await adminLogout();
+    adminError = "";
+    go(state.family ? "admin" : "family");
   },
   joinFamily() {
     const input = document.getElementById("familyCode");
@@ -1134,7 +1399,7 @@ const actions = {
     syncStatus = { state: "idle" };
     input.blur();
     render();
-    syncNow();
+    syncNow().then(ping);
   },
   async shareLink() {
     if (navigator.share) {
@@ -1252,6 +1517,36 @@ app.addEventListener("click", e => {
   if (fn) fn(el.dataset);
 });
 
+app.addEventListener("submit", async e => {
+  if (e.target.id !== "loginForm") return;
+  e.preventDefault();
+  if (adminBusy) return;
+  const email = document.getElementById("adminEmail").value.trim();
+  const pass = document.getElementById("adminPass").value;
+  const errEl = document.getElementById("loginError");
+  if (!email || !pass) { errEl.textContent = "Escribe tu correo y tu contraseña."; return; }
+  adminBusy = true;
+  adminError = "";
+  const btn = e.target.querySelector("button[type=submit]");
+  btn.disabled = true;
+  btn.textContent = "Entrando…";
+  try {
+    await adminLogin(email, pass);
+    adminBusy = false;
+    actions.openOverview();
+  } catch (err) {
+    adminBusy = false;
+    adminError = err.notAdmin ? "Esta cuenta no es de administrador."
+      : err.status === 400 ? "Correo o contraseña incorrectos."
+      : err.status === 429 ? "Demasiados intentos. Espera unos minutos."
+      : "No se pudo conectar. Revisa tu internet.";
+    errEl.textContent = adminError;
+    btn.disabled = false;
+    btn.textContent = "Entrar";
+    document.getElementById("adminPass").value = "";
+  }
+});
+
 app.addEventListener("keydown", e => {
   if (e.key !== "Enter") return;
   if (e.target.id === "name") actions.saveProfile();
@@ -1295,9 +1590,10 @@ if (joinMatch) {
   }
   history.replaceState(null, "", location.pathname);
 }
-syncNow();
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncNow(); });
+syncNow().then(ping);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { syncNow(); ping(); } });
 window.addEventListener("online", () => syncNow());
+setInterval(ping, 60 * 1000); // "sigo conectado" cada minuto mientras la app está abierta
 
 // ---------------- Modo sin conexión (PWA) ----------------
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {

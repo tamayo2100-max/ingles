@@ -14,6 +14,7 @@ const QUIZ_SIZE = 10;
 const LESSON_PASS = 4;                  // respuestas correctas (de 6) para aprobar una lección
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 const HAS_GRAMMAR = typeof GRAMMAR !== "undefined";
+const SYNC_ON = typeof SYNC_URL !== "undefined" && !!SYNC_URL && !!SYNC_KEY;
 
 const app = document.getElementById("app");
 let state = loadState();
@@ -26,6 +27,8 @@ function loadState() {
   let s;
   try { s = JSON.parse(localStorage.getItem(STORE_KEY)); } catch { s = null; }
   s = s || { profiles: [], currentId: null };
+  s.deleted = s.deleted || [];   // perfiles borrados (para que no "revivan" al sincronizar)
+  s.family = s.family || null;   // código de familia para sincronizar
   s.profiles.forEach(ensureProfile);
   return s;
 }
@@ -33,8 +36,16 @@ function ensureProfile(p) {
   p.stats = Object.assign({ sessions: 0, quizzes: 0, perfect: 0, lessons: {}, speakOk: 0, bestStreak: p.streak || 0 }, p.stats || {});
   p.badges = p.badges || [];
   p.cards = p.cards || {};
+  p.weekXp = p.weekXp || 0;
 }
-function save() { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
+function writeLocal() { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
+// Guarda el progreso. touch=true marca el perfil actual como modificado (para sincronizar).
+function save(touch = true) {
+  const p = current();
+  if (touch && p) p.updatedAt = Date.now();
+  writeLocal();
+  schedulePush();
+}
 
 function fmt(d) {
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
@@ -97,8 +108,90 @@ function addXp(p, amount) {
     p.stats.bestStreak = Math.max(p.stats.bestStreak, p.streak);
   }
   if (p.xpDate !== t) { p.xpDate = t; p.todayXp = 0; }
+  const wk = weekId();
+  if (p.week !== wk) { p.week = wk; p.weekXp = 0; }
   p.xp += amount;
   p.todayXp += amount;
+  p.weekXp += amount;
+}
+
+// La semana empieza el lunes; se identifica por la fecha de ese lunes.
+function weekId() {
+  const d = new Date();
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return fmt(d);
+}
+function weekXpOf(p) { return p.week === weekId() ? p.weekXp : 0; }
+
+// ---------------- Sincronización familiar (Supabase) ----------------
+let syncTimer = null;
+let syncing = false;
+let syncAgain = false;
+let syncStatus = { state: "idle" };
+
+async function rpc(fn, body) {
+  const headers = { "Content-Type": "application/json", apikey: SYNC_KEY };
+  if (SYNC_KEY.startsWith("eyJ")) headers.Authorization = "Bearer " + SYNC_KEY; // claves "anon" antiguas
+  const res = await fetch(SYNC_URL.replace(/\/$/, "") + "/rest/v1/rpc/" + fn, {
+    method: "POST", headers, body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
+}
+
+// Une los datos de la nube con los de este dispositivo: por cada persona gana la versión más reciente.
+function mergeRemote(remote) {
+  const deleted = new Set([...state.deleted, ...(remote.deleted || [])]);
+  const byId = new Map();
+  for (const p of [...(remote.profiles || []), ...state.profiles]) {
+    if (deleted.has(p.id)) continue;
+    const prev = byId.get(p.id);
+    if (!prev || (p.updatedAt || 0) > (prev.updatedAt || 0)) byId.set(p.id, p);
+  }
+  state.profiles = [...byId.values()];
+  state.profiles.forEach(ensureProfile);
+  state.deleted = [...deleted];
+  if (!state.profiles.some(p => p.id === state.currentId)) state.currentId = null;
+}
+
+async function syncNow() {
+  if (!SYNC_ON || !state.family) return;
+  if (syncing) { syncAgain = true; return; }
+  syncing = true;
+  syncStatus = { state: "syncing" };
+  try {
+    const remote = await rpc("get_family", { p_code: state.family });
+    if (remote) mergeRemote(remote);
+    await rpc("save_family", { p_code: state.family, p_data: { profiles: state.profiles, deleted: state.deleted } });
+    syncStatus = { state: "ok", at: Date.now() };
+    writeLocal();
+  } catch {
+    syncStatus = { state: "error", error: navigator.onLine ? "No se pudo conectar con el servidor." : "Sin internet: se sincronizará cuando vuelva la conexión." };
+  }
+  syncing = false;
+  if (syncAgain) { syncAgain = false; return syncNow(); }
+  const typing = document.activeElement && document.activeElement.tagName === "INPUT";
+  if (!session && !draft && !typing) render();
+}
+function schedulePush() {
+  if (!SYNC_ON || !state.family) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(syncNow, 1500);
+}
+function newFamilyCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // sin letras que se confunden (O/0, I/1)
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  return Array.from(bytes, b => chars[b % chars.length]).join("");
+}
+function prettyCode(c) { return c.match(/.{1,4}/g).join("-"); }
+function familyLink() { return location.origin + location.pathname + "#familia=" + state.family; }
+function syncLabel() {
+  if (!state.family) return "";
+  if (syncStatus.state === "syncing") return "🔄 Sincronizando…";
+  if (syncStatus.state === "error") return "⚠️ " + syncStatus.error;
+  if (syncStatus.state === "ok") return "✅ Sincronizado";
+  return "🔄 Conectando…";
 }
 
 // ---------------- Palabras y repaso espaciado ----------------
@@ -174,7 +267,14 @@ function speak(text) {
 // ================================================================
 function render() {
   const p = current();
-  if (!p) return draft ? renderNewProfile() : renderProfiles();
+  if (!p) {
+    if (draft) return renderNewProfile();
+    if (view.name === "family") return renderFamily();
+    if (view.name === "ranking") return renderRanking();
+    return renderProfiles();
+  }
+  if (!session && view.name === "family") return renderFamily();
+  if (!session && view.name === "ranking") return renderRanking();
   if (session) {
     if (session.i >= session.list.length) {
       if (!session.finished) finishSession();
@@ -197,6 +297,13 @@ function topbar(title, backTo) {
 }
 
 // ---------- Elegir perfil ----------
+function familyButton() {
+  if (!SYNC_ON) return "";
+  return state.family
+    ? `<button class="btn-ghost btn-block" data-action="go" data-to="family">👨‍👩‍👧 Familia conectada · ${syncLabel()}</button>`
+    : `<button class="btn-secondary btn-block" data-action="go" data-to="family">👨‍👩‍👧 Conectar con mi familia</button>`;
+}
+
 function renderProfiles() {
   const list = state.profiles.map(p => `
     <button class="profile-btn" data-action="pickProfile" data-id="${p.id}">
@@ -214,7 +321,72 @@ function renderProfiles() {
       <p class="muted">${state.profiles.length ? "¿Quién va a practicar hoy?" : "Crea un perfil para cada persona de la familia."}</p>
     </div>
     <div class="profile-list">${list}</div>
-    <button class="btn-primary btn-block" data-action="newProfile">＋ Agregar persona</button>`;
+    <button class="btn-primary btn-block" data-action="newProfile" style="margin-bottom:10px">＋ Agregar persona</button>
+    ${state.profiles.length > 1 ? `<button class="btn-secondary btn-block" data-action="go" data-to="ranking" style="margin-bottom:10px">🏆 Ranking de la semana</button>` : ""}
+    ${familyButton()}`;
+}
+
+// ---------- Ranking familiar ----------
+function renderRanking() {
+  const medals = ["🥇", "🥈", "🥉"];
+  const rows = state.profiles.slice()
+    .sort((a, b) => weekXpOf(b) - weekXpOf(a) || b.xp - a.xp)
+    .map((p, i) => `
+      <div class="rank-row ${p.id === state.currentId ? "me" : ""}">
+        <span class="rank-pos">${weekXpOf(p) > 0 && i < 3 ? medals[i] : i + 1}</span>
+        <span class="avatar">${p.avatar}</span>
+        <span class="rank-name"><strong>${esc(p.name)}</strong><br>
+          <span class="muted">${p.level} · 🔥 ${streakOf(p)} · ${learnedTotal(p)} palabras</span></span>
+        <span class="rank-xp"><strong>${weekXpOf(p)}</strong><br><span class="muted">XP</span></span>
+      </div>`).join("");
+  const back = current() ? "home" : "profiles";
+  app.innerHTML = `
+    ${topbar("🏆 Ranking de la semana", back)}
+    <p class="muted">Puntos ganados desde el lunes. Cada lunes empieza una nueva competencia.</p>
+    <div class="card">${rows || `<p class="muted">Todavía no hay perfiles.</p>`}</div>
+    ${SYNC_ON && !state.family ? `<p class="muted">Para ver a toda la familia aunque cada uno use su celular, <a href="#" data-action="go" data-to="family">conecta tu familia</a>.</p>` : ""}`;
+}
+
+// ---------- Familia (sincronización) ----------
+function renderFamily() {
+  const back = current() ? "settings" : "profiles";
+  if (!state.family) {
+    app.innerHTML = `
+      ${topbar("👨‍👩‍👧 Conectar familia", back)}
+      <div class="card">
+        <h3>¿Para qué sirve?</h3>
+        <p class="muted">Guarda el progreso en la nube: cada persona ve su avance igual en la PC y en el celular, y el ranking muestra a toda la familia.</p>
+      </div>
+      <div class="card">
+        <h3>¿Es el primer dispositivo?</h3>
+        <p class="muted">Crea la familia aquí y luego comparte el enlace con los demás.</p>
+        <button class="btn-primary btn-block" data-action="createFamily">Crear familia</button>
+      </div>
+      <div class="card">
+        <h3>¿Ya alguien la creó?</h3>
+        <p class="muted">Abre el enlace que te enviaron, o escribe aquí el código de familia:</p>
+        <input type="text" id="familyCode" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false">
+        <button class="btn-secondary btn-block" data-action="joinFamily">Unirme</button>
+      </div>`;
+    return;
+  }
+  app.innerHTML = `
+    ${topbar("👨‍👩‍👧 Mi familia", back)}
+    <div class="card">
+      <p><strong>${syncLabel()}</strong></p>
+      <p class="muted">Para conectar otro celular o PC, envíale este enlace (por ejemplo por WhatsApp) y ábrelo allí.</p>
+      <div class="btn-row" style="margin-bottom:10px">
+        <button class="btn-primary" data-action="shareLink">📤 Compartir enlace</button>
+        <button class="btn-secondary" data-action="copyLink">📋 Copiar</button>
+      </div>
+      <p class="muted">En iPhone, si instalaste la app en la pantalla de inicio, ábrela y escribe este código en "Conectar con mi familia":</p>
+      <p class="family-code">${prettyCode(state.family)}</p>
+      <p class="muted">⚠️ Quien tenga este enlace o código puede ver y cambiar el progreso de la familia. Compártelo solo con ellos.</p>
+    </div>
+    <div class="card">
+      <button class="btn-secondary btn-block" data-action="syncNow" style="margin-bottom:10px">🔄 Sincronizar ahora</button>
+      <button class="btn-danger btn-block" data-action="leaveFamily">Desconectar este dispositivo</button>
+    </div>`;
 }
 
 // ---------- Crear perfil ----------
@@ -307,9 +479,10 @@ function renderHome() {
       <div class="progress"><div style="width:${goalPct}%"></div></div>
     </div>
 
-    <div class="btn-row" style="margin-bottom:14px">
-      ${lessons.length ? `<button class="btn-secondary" data-action="go" data-to="grammar">📖 Gramática <span class="muted">${lessonsDone}/${lessons.length}</span></button>` : ""}
-      <button class="btn-secondary" data-action="go" data-to="badges">🏅 Logros <span class="muted">${p.badges.length}/${BADGES.length}</span></button>
+    <div class="btn-row topic-actions" style="margin-bottom:14px">
+      ${lessons.length ? `<button class="btn-secondary" data-action="go" data-to="grammar">📖 Gramática<br><span class="muted">${lessonsDone}/${lessons.length}</span></button>` : ""}
+      <button class="btn-secondary" data-action="go" data-to="badges">🏅 Logros<br><span class="muted">${p.badges.length}/${BADGES.length}</span></button>
+      <button class="btn-secondary" data-action="go" data-to="ranking">🏆 Ranking<br><span class="muted">${weekXpOf(p)} XP</span></button>
     </div>
 
     ${due ? `
@@ -335,6 +508,7 @@ function renderSettings() {
     </div>
     <div class="card">
       <button class="btn-secondary btn-block" data-action="switchProfile" style="margin-bottom:10px">👥 Cambiar de persona</button>
+      ${SYNC_ON ? `<button class="btn-secondary btn-block" data-action="go" data-to="family" style="margin-bottom:10px">👨‍👩‍👧 ${state.family ? "Mi familia · " + syncLabel() : "Conectar con mi familia"}</button>` : ""}
       <button class="btn-danger btn-block" data-action="deleteProfile">Borrar este perfil</button>
     </div>`;
 }
@@ -786,16 +960,53 @@ const actions = {
     save();
     render();
   },
-  pickProfile(d) { state.currentId = d.id; view = { name: "home" }; save(); render(); },
-  switchProfile() { state.currentId = null; save(); render(); },
+  pickProfile(d) { state.currentId = d.id; view = { name: "home" }; writeLocal(); render(); },
+  switchProfile() { state.currentId = null; view = { name: "profiles" }; writeLocal(); render(); },
+  createFamily() {
+    state.family = newFamilyCode();
+    writeLocal();
+    syncStatus = { state: "idle" };
+    render();
+    syncNow();
+  },
+  joinFamily() {
+    const input = document.getElementById("familyCode");
+    const code = input.value.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (code.length < 20) { input.focus(); input.style.borderColor = "var(--bad)"; return; }
+    state.family = code;
+    writeLocal();
+    syncStatus = { state: "idle" };
+    input.blur();
+    render();
+    syncNow();
+  },
+  async shareLink() {
+    if (navigator.share) {
+      try { await navigator.share({ title: "Inglés en Familia", text: "Únete a nuestra familia en la app de inglés:", url: familyLink() }); } catch { }
+    } else actions.copyLink();
+  },
+  async copyLink() {
+    try { await navigator.clipboard.writeText(familyLink()); alert("Enlace copiado. Pégalo en WhatsApp o en un correo."); }
+    catch { prompt("Copia este enlace:", familyLink()); }
+  },
+  syncNow() { syncNow(); render(); },
+  leaveFamily() {
+    if (!confirm("¿Desconectar este dispositivo? El progreso se queda en este dispositivo y en la nube, pero ya no se sincronizará aquí.")) return;
+    state.family = null;
+    syncStatus = { state: "idle" };
+    writeLocal();
+    render();
+  },
   go(d) { go(d.to); },
   setLevel(d) { current().level = d.v; save(); render(); },
   deleteProfile() {
     const p = current();
     if (!confirm(`¿Borrar el perfil de ${p.name}? Se perderá todo su progreso.`)) return;
     state.profiles = state.profiles.filter(x => x.id !== p.id);
+    state.deleted.push(p.id);
     state.currentId = null;
-    save();
+    view = { name: "profiles" };
+    save(false);
     render();
   },
   openLesson(d) { go("lesson", { id: d.id }); },
@@ -844,6 +1055,7 @@ const actions = {
 app.addEventListener("click", e => {
   const el = e.target.closest("[data-action]");
   if (!el || el.disabled) return;
+  if (el.tagName === "A") e.preventDefault();
   const fn = actions[el.dataset.action];
   if (fn) fn(el.dataset);
 });
@@ -852,7 +1064,22 @@ app.addEventListener("keydown", e => {
   if (e.key !== "Enter") return;
   if (e.target.id === "name") actions.saveProfile();
   if (e.target.id === "answer") actions.checkType();
+  if (e.target.id === "familyCode") actions.joinFamily();
 });
+
+// ---------------- Sincronización: unirse por enlace y mantener al día ----------------
+const joinMatch = location.hash.match(/familia=([A-Za-z0-9]+)/);
+if (joinMatch) {
+  if (SYNC_ON) {
+    state.family = joinMatch[1].toUpperCase();
+    view = { name: "family" };
+    writeLocal();
+  }
+  history.replaceState(null, "", location.pathname);
+}
+syncNow();
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") syncNow(); });
+window.addEventListener("online", () => syncNow());
 
 // ---------------- Modo sin conexión (PWA) ----------------
 if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {

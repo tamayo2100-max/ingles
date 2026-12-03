@@ -32,6 +32,7 @@ function loadState() {
   s.family = s.family || null;   // código de familia para sincronizar
   s.settings = cleanSettings(s.settings);
   s.profiles = cleanProfiles(s.profiles);
+  s.mine = Array.isArray(s.mine) ? s.mine.filter(isId).slice(0, 30) : []; // perfiles creados o abiertos en ESTE dispositivo
   return s;
 }
 
@@ -138,7 +139,10 @@ function similarity(heard, target) {
 }
 
 // ---------------- Perfil actual ----------------
-function current() { return state.profiles.find(p => p.id === state.currentId) || null; }
+// Cada dispositivo solo puede usar sus propios perfiles (el administrador puede usar todos).
+function canUse(id) { return !SYNC_ON || state.mine.includes(id) || !!adminSession; }
+function claim(id) { if (!state.mine.includes(id)) state.mine = [...state.mine, id].slice(-30); }
+function current() { return state.profiles.find(p => p.id === state.currentId && canUse(p.id)) || null; }
 
 function streakOf(p) {
   return p.lastActive === today() || p.lastActive === yesterday() ? p.streak : 0;
@@ -498,12 +502,14 @@ function familyButton() {
 }
 
 function renderProfiles() {
-  const list = state.profiles.map(p => `
+  const visible = state.profiles.filter(p => canUse(p.id));
+  const welcome = justJoined || !visible.length;
+  const list = visible.map(p => `
     <button class="profile-btn" data-action="pickProfile" data-id="${p.id}">
       <span class="avatar">${p.avatar}</span>
       <span>
         <span class="name">${esc(p.name)}</span><br>
-        <span class="muted">Nivel ${p.level} · ⭐ ${p.xp} XP · 🔥 ${streakOf(p)}</span>
+        <span class="muted">Nivel ${p.level} · ⭐ ${p.xp} XP · 🔥 ${streakOf(p)}${SYNC_ON && !state.mine.includes(p.id) ? " · 🛡️ de otro dispositivo" : ""}</span>
       </span>
     </button>`).join("");
 
@@ -511,18 +517,18 @@ function renderProfiles() {
     <div class="center" style="margin:24px 0 20px">
       <div style="font-size:3rem">🎓</div>
       <h1>Inglés en Familia</h1>
-      <p class="muted">${state.profiles.length ? "¿Quién va a practicar hoy?" : "Crea un perfil para cada persona de la familia."}</p>
+      <p class="muted">${visible.length ? "¿Quién va a practicar hoy?" : "Cada persona usa su propio perfil."}</p>
     </div>
-    ${justJoined ? `
+    ${welcome ? `
     <div class="card welcome-card">
-      <h3>🎉 ¡Ya estás en la familia!</h3>
-      <p>¿Es tu primera vez? Crea tu perfil con el botón de abajo.</p>
-      <p class="muted">Si ya tenías un perfil (por ejemplo en otro celular o en la PC), tócalo en la lista.</p>
+      <h3>${justJoined ? "🎉 ¡Ya estás en la familia!" : "👋 ¡Hola!"}</h3>
+      <p>Crea tu perfil con tu nombre para empezar a practicar.</p>
       <button class="btn-primary btn-block" data-action="newProfile">＋ Crear mi perfil</button>
     </div>` : ""}
     <div class="profile-list">${list}</div>
-    ${justJoined ? "" : `<button class="btn-primary btn-block" data-action="newProfile" style="margin-bottom:10px">＋ Agregar persona</button>`}
-    ${state.profiles.length > 1 ? `<button class="btn-secondary btn-block" data-action="go" data-to="ranking" style="margin-bottom:10px">🏆 Ranking de la semana</button>` : ""}
+    ${welcome ? "" : `<button class="btn-primary btn-block" data-action="newProfile" style="margin-bottom:10px">＋ Agregar persona</button>`}
+    ${SYNC_ON && state.family && !adminSession ? `<p class="muted center">🔒 Cada persona solo ve su propio perfil.<br>¿Ya tienes perfil en otro celular o PC? Ábrelo allí y ve a <strong>Ajustes → 📲 Usar mi perfil en otro dispositivo</strong>.</p>` : ""}
+    ${visible.length > 1 ? `<button class="btn-secondary btn-block" data-action="go" data-to="ranking" style="margin-bottom:10px">🏆 Ranking de la semana</button>` : ""}
     ${familyButton()}
     <button class="btn-ghost btn-block" data-action="go" data-to="admin" style="margin-top:8px">🔐 Administración</button>`;
 }
@@ -530,7 +536,8 @@ function renderProfiles() {
 // ---------- Ranking familiar ----------
 function renderRanking() {
   const medals = ["🥇", "🥈", "🥉"];
-  const rows = state.profiles.slice()
+  // Solo el administrador ve a toda la familia; cada persona ve sus propios perfiles.
+  const rows = state.profiles.filter(p => canUse(p.id))
     .sort((a, b) => weekXpOf(b) - weekXpOf(a) || b.xp - a.xp)
     .map((p, i) => `
       <div class="rank-row ${p.id === state.currentId ? "me" : ""}">
@@ -543,7 +550,7 @@ function renderRanking() {
   const back = current() ? "home" : "profiles";
   app.innerHTML = `
     ${topbar("🏆 Ranking de la semana", back)}
-    <p class="muted">Puntos ganados desde el lunes. Cada lunes empieza una nueva competencia.</p>
+    <p class="muted">${adminSession ? "Puntos de toda la familia desde el lunes (solo lo ves tú como administrador)." : "Tus puntos ganados desde el lunes. Cada lunes empieza una semana nueva."}</p>
     <div class="card">${rows || `<p class="muted">Todavía no hay perfiles.</p>`}</div>
     ${SYNC_ON && !state.family ? `<p class="muted">Para ver a toda la familia aunque cada uno use su celular, <a href="#" data-action="go" data-to="family">conecta tu familia</a>.</p>` : ""}`;
 }
@@ -556,7 +563,7 @@ function renderFamily() {
       ${topbar("👨‍👩‍👧 Conectar familia", back)}
       <div class="card">
         <h3>¿Para qué sirve?</h3>
-        <p class="muted">Guarda el progreso en la nube: cada persona ve su avance igual en la PC y en el celular, y el ranking muestra a toda la familia.</p>
+        <p class="muted">Guarda el progreso en la nube: cada persona ve su avance igual en la PC y en el celular.</p>
       </div>
       ${adminSession ? `<div class="card">
         <h3>🛡️ Crear una familia nueva</h3>
@@ -715,6 +722,7 @@ function renderSettings() {
     </div>
     <div class="card">
       <button class="btn-secondary btn-block" data-action="switchProfile" style="margin-bottom:10px">👥 Cambiar de persona</button>
+      ${SYNC_ON && state.family ? `<button class="btn-secondary btn-block" data-action="shareProfileLink" style="margin-bottom:10px">📲 Usar mi perfil en otro dispositivo</button>` : ""}
       ${SYNC_ON ? `<button class="btn-secondary btn-block" data-action="go" data-to="family" style="margin-bottom:10px">👨‍👩‍👧 ${state.family ? "Mi familia · " + syncLabel() : "Conectar con mi familia"}</button>` : ""}
       <button class="btn-secondary btn-block" data-action="go" data-to="admin">🔐 Administración</button>
     </div>`;
@@ -884,6 +892,15 @@ function renderAdmin() {
       <p class="muted">Este dispositivo no está conectado con la familia.</p>
       <button class="btn-secondary btn-block" data-action="go" data-to="family">Conectar con mi familia</button>
     </div>`;
+
+  // Sin sesión de administrador solo se ve cómo entrar: cambiar o borrar perfiles es del administrador.
+  if (SYNC_ON && !adminSession) {
+    app.innerHTML = `
+      ${topbar("🔐 Administración", back)}
+      ${adminCard}
+      <p class="muted">Cambiar el nivel, reiniciar o borrar perfiles, y las copias de seguridad, son solo para el administrador.</p>`;
+    return;
+  }
 
   app.innerHTML = `
     ${topbar("🔐 Administración", back)}
@@ -1351,13 +1368,14 @@ const actions = {
     const p = { id: uid(), name, avatar: draft.avatar, level: draft.level, xp: 0, todayXp: 0, xpDate: null, streak: 0, lastActive: null, cards: {} };
     ensureProfile(p);
     state.profiles.push(p);
+    claim(p.id);
     state.currentId = p.id;
     draft = null;
     view = { name: "home" };
     save();
     render();
   },
-  pickProfile(d) { state.currentId = d.id; view = { name: "home" }; writeLocal(); render(); ping(); },
+  pickProfile(d) { if (!canUse(d.id)) return; claim(d.id); state.currentId = d.id; view = { name: "home" }; writeLocal(); render(); ping(); },
   switchProfile() { justJoined = false; state.currentId = null; view = { name: "profiles" }; writeLocal(); render(); ping(); },
   async createFamily() {
     const token = await adminToken();
@@ -1428,6 +1446,20 @@ const actions = {
     input.blur();
     render();
     syncNow().then(ping);
+  },
+  async shareProfileLink() {
+    const p = current();
+    if (!p || !state.family) return;
+    if (!confirm(`Este enlace abre el perfil de ${p.name} con todo su progreso.
+
+Ábrelo solo en TU otro celular o PC. No se lo envíes a otras personas: ellas deben crear su propio perfil.`)) return;
+    const url = familyLink() + "&perfil=" + p.id;
+    if (navigator.share) {
+      try { await navigator.share({ title: "Mi perfil de Inglés en Familia", url }); } catch { }
+    } else {
+      try { await navigator.clipboard.writeText(url); alert("Enlace copiado. Ábrelo en tu otro dispositivo."); }
+      catch { prompt("Copia este enlace y ábrelo en tu otro dispositivo:", url); }
+    }
   },
   async shareLink() {
     if (navigator.share) {
@@ -1614,7 +1646,9 @@ if (joinMatch) {
   if (SYNC_ON) {
     state.family = joinMatch[1].toUpperCase();
     view = { name: "home" };   // directo a elegir o crear el perfil
-    justJoined = !current();
+    const profileMatch = location.hash.match(/perfil=([A-Za-z0-9]{1,40})/);
+    if (profileMatch) { claim(profileMatch[1]); state.currentId = profileMatch[1]; }
+    justJoined = !current() && !profileMatch;
     writeLocal();
   }
   history.replaceState(null, "", location.pathname);

@@ -323,6 +323,7 @@ async function syncNow() {
     mergeRemote(remote);
     await rpc("save_family", { p_code: state.family, p_data: familyPayload() });
     syncStatus = { state: "ok", at: Date.now() };
+    await loadAccounts();
     writeLocal();
   } catch {
     syncStatus = { state: "error", error: navigator.onLine ? "No se pudo conectar con el servidor." : "Sin internet: se sincronizará cuando vuelva la conexión." };
@@ -350,6 +351,57 @@ function syncLabel() {
   if (syncStatus.state === "error") return "⚠️ " + syncStatus.error;
   if (syncStatus.state === "ok") return "✅ Sincronizado";
   return "🔄 Conectando…";
+}
+
+// ---------------- Usuarios (usuario + PIN de cada persona) ----------------
+let accounts = null; // Map perfil -> usuario de esta familia (null = todavía no se sabe)
+async function loadAccounts() {
+  if (!SYNC_ON || !state.family) { accounts = null; return; }
+  try {
+    const list = await rpc("family_accounts", { p_code: state.family });
+    accounts = new Map((Array.isArray(list) ? list : [])
+      .filter(a => a && isId(a.profile_id) && typeof a.username === "string")
+      .map(a => [a.profile_id, a.username.slice(0, 20)]));
+  } catch { }
+}
+const isUsername = v => /^[a-z0-9._-]{3,20}$/.test(v);
+const isPin = v => /^[0-9]{4}$/.test(v);
+// Sugerencia de usuario a partir del nombre: "José Luis" -> "joseluis".
+function suggestUsername(name) {
+  return String(name).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 20);
+}
+const sameName = (a, b) => suggestUsername(a) === suggestUsername(b) && suggestUsername(a) !== "";
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Sube los cambios ya, esperando si hay una sincronización en curso.
+async function pushNow() {
+  for (let i = 0; i < 50 && syncing; i++) await sleep(200);
+  await syncNow();
+}
+// Une "drop" dentro de "keep": suma puntos, guarda el mejor avance y borra "drop".
+function mergeProfiles(keep, drop) {
+  keep.xp += drop.xp;
+  const wk = weekId(), t = today();
+  keep.weekXp = weekXpOf(keep) + weekXpOf(drop); keep.week = wk;
+  keep.todayXp = todayXp(keep) + todayXp(drop); keep.xpDate = t;
+  if ((drop.lastActive || "") > (keep.lastActive || "")) { keep.lastActive = drop.lastActive; keep.streak = drop.streak; }
+  else if (drop.lastActive && drop.lastActive === keep.lastActive) keep.streak = Math.max(keep.streak, drop.streak);
+  const a = keep.stats, b = drop.stats;
+  for (const k of ["sessions", "quizzes", "perfect", "speakOk"]) a[k] += b[k];
+  a.bestStreak = Math.max(a.bestStreak, b.bestStreak);
+  for (const [k, v] of Object.entries(b.lessons)) a.lessons[k] = Math.max(a.lessons[k] || 0, v);
+  for (const [k, c] of Object.entries(drop.cards)) {
+    const mine = keep.cards[k];
+    if (!mine || c.box > mine.box) keep.cards[k] = c;
+  }
+  keep.badges = [...new Set([...keep.badges, ...drop.badges])];
+  touchProfile(keep);
+  state.profiles = state.profiles.filter(x => x.id !== drop.id);
+  state.deleted.push(drop.id);
+  state.mine = state.mine.filter(id => id !== drop.id);
+}
+// Perfiles con el mismo nombre que podrían ser de la misma persona (sin usuario propio).
+function duplicatesOf(p) {
+  return state.profiles.filter(x => x.id !== p.id && sameName(x.name, p.name) && !(accounts && accounts.has(x.id)));
 }
 
 // ---------------- Administración ----------------
@@ -446,7 +498,7 @@ function renderTabbar() {
   const show = !!current() && !session && !draft && !gated();
   document.body.classList.toggle("has-tabbar", show);
   if (!show) { tabbar.innerHTML = ""; return; }
-  const active = { lesson: "grammar", admin: "settings", family: "settings", login: "settings", overview: "settings" }[view.name] || view.name;
+  const active = { lesson: "grammar", admin: "settings", family: "settings", login: "settings", overview: "settings", account: "settings", merge: "home", userLogin: "settings" }[view.name] || view.name;
   const tabs = [["home", "🏠", "Inicio"], ["grammar", "📖", "Gramática"], ["badges", "🏅", "Logros"], ["ranking", "🏆", "Ranking"], ["settings", "⚙️", "Ajustes"]];
   tabbar.innerHTML = tabs.map(([to, icon, label]) =>
     `<button data-to="${to}" class="${active === to ? "active" : ""}" ${active === to ? 'aria-current="page"' : ""}><span class="tab-icon">${icon}</span><span class="tab-label">${label}</span></button>`).join("");
@@ -457,10 +509,12 @@ function renderScreen() {
   // App solo con invitación: sin familia (y sin ser administrador) solo se puede unir con un código.
   if (gated()) {
     if (view.name === "login") return renderLogin();
+    if (view.name === "userLogin") return renderUserLogin();
     return renderInvite();
   }
   if (!session && view.name === "login") return renderLogin();
   if (!session && view.name === "overview") return renderOverview();
+  if (!session && view.name === "userLogin") return renderUserLogin();
   const p = current();
   if (!p) {
     if (draft) return renderNewProfile();
@@ -482,12 +536,14 @@ function renderScreen() {
     return renderQuiz();
   }
   if (view.name === "settings") return renderSettings();
+  if (view.name === "account") return renderAccountSetup();
+  if (view.name === "merge") return renderMergeOffer();
   if (view.name === "grammar") return renderGrammarList();
   if (view.name === "lesson") return renderLesson(view.id);
   if (view.name === "badges") return renderBadges();
   renderHome();
 }
-function go(name, extra) { view = Object.assign({ name }, extra || {}); render(); window.scrollTo(0, 0); }
+function go(name, extra) { formError = ""; view = Object.assign({ name }, extra || {}); render(); window.scrollTo(0, 0); }
 
 function topbar(title, backTo) {
   return `<div class="topbar"><h2>${title}</h2><button class="btn-ghost" data-action="go" data-to="${backTo}">Volver</button></div>`;
@@ -522,12 +578,15 @@ function renderProfiles() {
     ${welcome ? `
     <div class="card welcome-card">
       <h3>${justJoined ? "🎉 ¡Ya estás en la familia!" : "👋 ¡Hola!"}</h3>
-      <p>Crea tu perfil con tu nombre para empezar a practicar.</p>
-      <button class="btn-primary btn-block" data-action="newProfile">＋ Crear mi perfil</button>
+      <p>¿Es tu primera vez? Crea tu perfil para empezar a practicar.</p>
+      <button class="btn-primary btn-block" data-action="newProfile" style="margin-bottom:10px">＋ Crear mi perfil</button>
+      ${SYNC_ON ? `<p class="muted">¿Ya tienes usuario? Entra con él y verás todo tu avance:</p>
+      <button class="btn-secondary btn-block" data-action="go" data-to="userLogin">🔑 Entrar con mi usuario</button>` : ""}
     </div>` : ""}
     <div class="profile-list">${list}</div>
     ${welcome ? "" : `<button class="btn-primary btn-block" data-action="newProfile" style="margin-bottom:10px">＋ Agregar persona</button>`}
-    ${SYNC_ON && state.family && !adminSession ? `<p class="muted center">🔒 Cada persona solo ve su propio perfil.<br>¿Ya tienes perfil en otro celular o PC? Ábrelo allí y ve a <strong>Ajustes → 📲 Usar mi perfil en otro dispositivo</strong>.</p>` : ""}
+    ${SYNC_ON && state.family && !welcome ? `<button class="btn-ghost btn-block" data-action="go" data-to="userLogin" style="margin-bottom:6px">🔑 Entrar con otro usuario</button>` : ""}
+    ${SYNC_ON && state.family && !adminSession ? `<p class="muted center">🔒 Cada persona solo ve su propio perfil.</p>` : ""}
     ${visible.length > 1 ? `<button class="btn-secondary btn-block" data-action="go" data-to="ranking" style="margin-bottom:10px">🏆 Ranking de la semana</button>` : ""}
     ${familyButton()}
     <button class="btn-ghost btn-block" data-action="go" data-to="admin" style="margin-top:8px">🔐 Administración</button>`;
@@ -689,6 +748,13 @@ function renderHome() {
       </div>
     </section>
 
+    ${SYNC_ON && state.family && accounts && !accounts.has(p.id) ? `
+    <button class="review-banner account-banner" data-action="go" data-to="account">
+      <span class="review-icon">🔑</span>
+      <span><strong>Crea tu usuario y PIN</strong><br><span class="muted">Para entrar a tu perfil desde cualquier celular o PC</span></span>
+      <span class="review-go">›</span>
+    </button>` : ""}
+
     ${due ? `
     <button class="review-banner" data-action="startReview">
       <span class="review-icon">🔄</span>
@@ -722,10 +788,72 @@ function renderSettings() {
     </div>
     <div class="card">
       <button class="btn-secondary btn-block" data-action="switchProfile" style="margin-bottom:10px">👥 Cambiar de persona</button>
-      ${SYNC_ON && state.family ? `<button class="btn-secondary btn-block" data-action="shareProfileLink" style="margin-bottom:10px">📲 Usar mi perfil en otro dispositivo</button>` : ""}
+      ${SYNC_ON && state.family && accounts ? (accounts.has(p.id)
+        ? `<p class="muted" style="margin-bottom:10px">🔑 Tu usuario es <strong>${esc(accounts.get(p.id))}</strong>. Con él y tu PIN puedes entrar desde cualquier celular o PC. Si olvidas el PIN, pídele uno nuevo al administrador.</p>`
+        : `<button class="btn-primary btn-block" data-action="go" data-to="account" style="margin-bottom:10px">🔑 Crear mi usuario y PIN</button>`) : ""}
       ${SYNC_ON ? `<button class="btn-secondary btn-block" data-action="go" data-to="family" style="margin-bottom:10px">👨‍👩‍👧 ${state.family ? "Mi familia · " + syncLabel() : "Conectar con mi familia"}</button>` : ""}
       <button class="btn-secondary btn-block" data-action="go" data-to="admin">🔐 Administración</button>
     </div>`;
+}
+
+// ---------- Usuario y PIN ----------
+let formError = "";
+function renderAccountSetup() {
+  const p = current();
+  if (accounts && accounts.has(p.id)) { view = { name: "home" }; return renderHome(); }
+  app.innerHTML = `
+    ${topbar("🔑 Tu usuario", "home")}
+    <div class="card">
+      <p>Con tu <strong>usuario</strong> y un <strong>PIN de 4 números</strong> podrás entrar a tu perfil, con todo tu avance, desde cualquier celular o PC.</p>
+      <form id="accountForm" novalidate>
+        <label class="field" for="accUser">Usuario</label>
+        <input type="text" id="accUser" maxlength="20" value="${esc(suggestUsername(p.name))}" autocomplete="username" autocapitalize="none" spellcheck="false">
+        <p class="hint">De 3 a 20 letras o números, sin espacios. Ej: ${esc(suggestUsername(p.name) || "ana")}</p>
+        <label class="field" for="accPin">PIN (4 números)</label>
+        <input type="password" id="accPin" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="new-password">
+        <label class="field" for="accPin2">Repite el PIN</label>
+        <input type="password" id="accPin2" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="new-password">
+        <p class="login-error" id="accError" role="alert">${esc(formError)}</p>
+        <button type="submit" class="btn-primary btn-block">Crear mi usuario</button>
+      </form>
+    </div>
+    <button class="btn-ghost btn-block" data-action="go" data-to="home">Ahora no</button>`;
+}
+
+function renderMergeOffer() {
+  const p = current();
+  const dups = duplicatesOf(p);
+  if (!dups.length) { view = { name: "home" }; return renderHome(); }
+  app.innerHTML = `
+    ${topbar("🔗 ¿Perfiles repetidos?", "home")}
+    <div class="card">
+      <p>Encontramos ${dups.length === 1 ? "otro perfil" : "otros perfiles"} con tu mismo nombre. Si ${dups.length === 1 ? "también es tuyo" : "también son tuyos"} (por ejemplo, ${dups.length === 1 ? "lo creaste" : "los creaste"} en otro celular), únelos con el tuyo: se suman los puntos y se guarda tu mejor avance.</p>
+      ${dups.map(d => `
+        <div class="ov-row">
+          <span class="avatar">${d.avatar}</span>
+          <span class="ov-main"><strong>${esc(d.name)}</strong><br><span class="muted">${d.level} · ⭐ ${d.xp} XP · ${learnedTotal(d)} palabras</span></span>
+          <button class="btn-primary small" data-action="mergeMine" data-id="${d.id}">Es mío: unir</button>
+        </div>`).join("")}
+    </div>
+    <button class="btn-ghost btn-block" data-action="go" data-to="home">No son míos</button>`;
+}
+
+function renderUserLogin() {
+  const back = state.family ? "profiles" : "family";
+  app.innerHTML = `
+    ${topbar("🔑 Entrar con mi usuario", back)}
+    <div class="card">
+      <p class="muted">Escribe el usuario y el PIN que creaste en tu otro celular o en la PC.</p>
+      <form id="userLoginForm" novalidate>
+        <label class="field" for="loginUser">Usuario</label>
+        <input type="text" id="loginUser" maxlength="20" autocomplete="username" autocapitalize="none" spellcheck="false">
+        <label class="field" for="loginPin">PIN</label>
+        <input type="password" id="loginPin" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="current-password">
+        <p class="login-error" id="userLoginError" role="alert">${esc(formError)}</p>
+        <button type="submit" class="btn-primary btn-block">Entrar</button>
+      </form>
+    </div>
+    <p class="muted center">¿Olvidaste tu PIN? Pídele uno nuevo al administrador de la familia.</p>`;
 }
 
 // ---------- Invitación (sin familia) ----------
@@ -741,6 +869,11 @@ function renderInvite() {
       <p class="muted">Ábrelo en este dispositivo y entrarás directo. También puedes escribir aquí el código de familia:</p>
       <input type="text" id="familyCode" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false">
       <button class="btn-primary btn-block" data-action="joinFamily">Unirme a mi familia</button>
+    </div>
+    <div class="card">
+      <h3>🔑 ¿Ya tienes usuario?</h3>
+      <p class="muted">Si ya usas la app en otro celular o en la PC, entra con tu usuario y tu PIN.</p>
+      <button class="btn-secondary btn-block" data-action="go" data-to="userLogin">Entrar con mi usuario</button>
     </div>
     <button class="btn-ghost btn-block" data-action="go" data-to="login">🛡️ Soy el administrador</button>`;
 }
@@ -793,13 +926,19 @@ function renderOverview() {
     devices += devs.length;
     const name = `Familia ${i + 1} · ${esc(String(f.hint || "").slice(0, 4))}…`;
     devs.forEach(d => { if (now - Date.parse(d.last_seen) < ONLINE_MS) online.push({ d, fam: name }); });
-    const profRows = profs.map(p => `
+    const accs = new Map((Array.isArray(f.accounts) ? f.accounts : [])
+      .filter(a => a && isId(a.profile_id) && typeof a.username === "string").map(a => [a.profile_id, a]));
+    const profRows = profs.map(p => {
+      const acc = accs.get(p.id);
+      return `
       <div class="ov-row">
         <span class="avatar">${p.avatar}</span>
         <span class="ov-main"><strong>${esc(p.name)}</strong><br>
-          <span class="muted">${p.level} · ⭐ ${p.xp} XP · 🔥 ${streakOf(p)} · ${learnedTotal(p)} palabras</span></span>
+          <span class="muted">${p.level} · ⭐ ${p.xp} XP · 🔥 ${streakOf(p)} · ${learnedTotal(p)} palabras</span><br>
+          <span class="muted">${acc ? `🔑 ${esc(acc.username.slice(0, 20))}${acc.locked ? " · 🔒 bloqueado por intentos" : ""} · <a href="#" data-action="adminSetPin" data-username="${esc(acc.username.slice(0, 20))}" data-name="${esc(p.name)}">nuevo PIN</a>` : "sin usuario todavía"}</span></span>
         <span class="muted ov-side">${p.lastActive ? (p.lastActive === today() ? "practicó hoy" : "última vez " + esc(p.lastActive)) : "sin practicar"}</span>
-      </div>`).join("") || `<p class="muted">Sin personas todavía.</p>`;
+      </div>`;
+    }).join("") || `<p class="muted">Sin personas todavía.</p>`;
     const devRows = devs.map(d => {
       const on = now - Date.parse(d.last_seen) < ONLINE_MS;
       return `
@@ -867,12 +1006,17 @@ function renderAdmin() {
       <span class="avatar">${p.avatar}</span>
       <div class="admin-info">
         <strong>${esc(p.name)}</strong>
-        <div class="muted">⭐ ${p.xp} XP · 📚 ${learnedTotal(p)} palabras</div>
+        <div class="muted">⭐ ${p.xp} XP · 📚 ${learnedTotal(p)} palabras${accounts ? " · " + (accounts.has(p.id) ? "🔑 " + esc(accounts.get(p.id)) : "sin usuario") : ""}</div>
+        ${state.profiles.length > 1 ? `<select class="admin-merge" data-id="${p.id}" aria-label="Unir el perfil de ${esc(p.name)}">
+          <option value="">🔗 Unir este perfil dentro de…</option>
+          ${state.profiles.filter(x => x.id !== p.id).map(x => `<option value="${x.id}">${esc(x.name)} (${x.xp} XP)</option>`).join("")}
+        </select>` : ""}
         <select class="admin-level" data-id="${p.id}" aria-label="Nivel de ${esc(p.name)}">
           ${LEVEL_ORDER.map(l => `<option value="${l}" ${l === p.level ? "selected" : ""}>${l} · ${LEVELS[l].name}</option>`).join("")}
         </select>
       </div>
       <div class="admin-actions">
+        ${accounts && accounts.has(p.id) ? `<button class="btn-secondary small" data-action="adminSetPin" data-username="${esc(accounts.get(p.id))}" data-name="${esc(p.name)}">Nuevo PIN</button>` : ""}
         <button class="btn-secondary small" data-action="adminReset" data-id="${p.id}">Reiniciar</button>
         <button class="btn-danger small" data-action="adminDelete" data-id="${p.id}">Borrar</button>
       </div>
@@ -1371,7 +1515,7 @@ const actions = {
     claim(p.id);
     state.currentId = p.id;
     draft = null;
-    view = { name: "home" };
+    view = { name: SYNC_ON && state.family && accounts ? "account" : "home" };
     save();
     render();
   },
@@ -1447,18 +1591,27 @@ const actions = {
     render();
     syncNow().then(ping);
   },
-  async shareProfileLink() {
+  async mergeMine(d) {
     const p = current();
-    if (!p || !state.family) return;
-    if (!confirm(`Este enlace abre el perfil de ${p.name} con todo su progreso.
-
-Ábrelo solo en TU otro celular o PC. No se lo envíes a otras personas: ellas deben crear su propio perfil.`)) return;
-    const url = familyLink() + "&perfil=" + p.id;
-    if (navigator.share) {
-      try { await navigator.share({ title: "Mi perfil de Inglés en Familia", url }); } catch { }
-    } else {
-      try { await navigator.clipboard.writeText(url); alert("Enlace copiado. Ábrelo en tu otro dispositivo."); }
-      catch { prompt("Copia este enlace y ábrelo en tu otro dispositivo:", url); }
+    const drop = state.profiles.find(x => x.id === d.id);
+    if (!p || !drop) return;
+    if (!confirm(`¿Unir "${drop.name}" con tu perfil? Se suman los puntos y el avance, y queda un solo perfil.`)) return;
+    mergeProfiles(p, drop);
+    save(false);
+    render();
+  },
+  async adminSetPin(d) {
+    const pin = prompt(`PIN nuevo para ${d.name} (usuario ${d.username}). Escribe 4 números:`);
+    if (pin === null) return;
+    if (!isPin(pin.trim())) { alert("El PIN debe tener exactamente 4 números."); return; }
+    const token = await adminToken();
+    if (!token) { adminError = "Tu sesión terminó. Vuelve a entrar."; return go("login"); }
+    try {
+      await rpc("admin_set_pin", { p_username: d.username, p_pin: pin.trim() }, token);
+      alert(`Listo. Dile a ${d.name} que su PIN nuevo es ${pin.trim()}.`);
+      if (view.name === "overview") actions.loadOverview();
+    } catch {
+      alert("No se pudo cambiar el PIN. Revisa tu conexión e inténtalo de nuevo.");
     }
   },
   async shareLink() {
@@ -1495,6 +1648,8 @@ const actions = {
     if (!p || !confirm(`¿Borrar el perfil de ${p.name}? Se perderá todo su progreso en todos los dispositivos.`)) return;
     state.profiles = state.profiles.filter(x => x.id !== p.id);
     state.deleted.push(p.id);
+    adminToken().then(t => t && rpc("admin_delete_account", { p_profile_id: p.id }, t)).catch(() => { });
+    if (accounts) accounts.delete(p.id);
     if (state.currentId === p.id) state.currentId = null;
     save(false);
     render();
@@ -1578,6 +1733,72 @@ app.addEventListener("click", e => {
 });
 
 app.addEventListener("submit", async e => {
+  if (e.target.id !== "accountForm" && e.target.id !== "userLoginForm") return;
+  e.preventDefault();
+  const form = e.target;
+  const btn = form.querySelector("button[type=submit]");
+  if (btn.disabled) return;
+  const isLogin = form.id === "userLoginForm";
+  const errEl = document.getElementById(isLogin ? "userLoginError" : "accError");
+  const fail = msg => { formError = msg; errEl.textContent = msg; btn.disabled = false; btn.textContent = isLogin ? "Entrar" : "Crear mi usuario"; };
+  const user = document.getElementById(isLogin ? "loginUser" : "accUser").value.trim().toLowerCase();
+  const pin = document.getElementById(isLogin ? "loginPin" : "accPin").value.trim();
+  if (!isUsername(user)) return fail(isLogin ? "Escribe tu usuario." : "El usuario debe tener de 3 a 20 letras o números, sin espacios ni acentos.");
+  if (!isPin(pin)) return fail("El PIN debe tener 4 números.");
+  if (!isLogin && pin !== document.getElementById("accPin2").value.trim()) return fail("Los dos PIN no son iguales.");
+  formError = "";
+  btn.disabled = true;
+  btn.textContent = isLogin ? "Entrando…" : "Creando…";
+
+  if (!isLogin) {
+    const p = current();
+    try {
+      await pushNow(); // el perfil tiene que estar ya en la nube
+      const r = await rpc("create_account", { p_code: state.family, p_profile_id: p.id, p_username: user, p_pin: pin });
+      if (!r || r.error) {
+        const msg = { taken: "Ese usuario ya existe. Elige otro.", has_account: "Este perfil ya tiene usuario.", username: "Usuario no válido.", pin: "PIN no válido.", family: "Tu familia ya no existe. Habla con el administrador." }[r && r.error];
+        if (r && r.error === "has_account") await loadAccounts();
+        return fail(msg || "No se pudo crear el usuario.");
+      }
+      if (accounts) accounts.set(p.id, r.username || user);
+      alert(`¡Listo! Tu usuario es "${r.username || user}". Guárdalo junto con tu PIN para entrar desde cualquier dispositivo.`);
+      view = { name: duplicatesOf(p).length ? "merge" : "home" };
+      render();
+    } catch {
+      fail(navigator.onLine ? "No se pudo conectar con el servidor." : "Sin internet. Inténtalo cuando tengas conexión.");
+    }
+    return;
+  }
+
+  try {
+    const r = await rpc("login", { p_username: user, p_pin: pin });
+    if (!r || r.error || typeof r.code !== "string" || !isId(r.profile_id)) {
+      const msg = r && r.error === "locked" ? `Demasiados intentos. Espera ${Number(r.minutes) || 15} minutos.`
+        : r && r.error === "family" ? "Tu familia ya no existe. Habla con el administrador."
+        : "Usuario o PIN incorrecto.";
+      document.getElementById("loginPin").value = "";
+      return fail(msg);
+    }
+    const before = state.profiles.filter(x => state.mine.includes(x.id) && x.id !== r.profile_id);
+    state.family = r.code.toUpperCase().replace(/[^A-Z0-9]/g, "");
+    claim(r.profile_id);
+    state.currentId = r.profile_id;
+    justJoined = false;
+    syncStatus = { state: "idle" };
+    writeLocal();
+    await pushNow();
+    ping();
+    const p = current();
+    if (!p) { view = { name: "profiles" }; render(); alert("Ese perfil ya no existe. Habla con el administrador."); return; }
+    // ¿Este dispositivo tenía un perfil repetido de esta misma persona?
+    view = { name: before.some(x => sameName(x.name, p.name) && state.profiles.some(y => y.id === x.id)) ? "merge" : "home" };
+    render();
+  } catch {
+    fail(navigator.onLine ? "No se pudo conectar con el servidor." : "Sin internet. Inténtalo cuando tengas conexión.");
+  }
+});
+
+app.addEventListener("submit", async e => {
   if (e.target.id !== "loginForm") return;
   e.preventDefault();
   if (adminBusy) return;
@@ -1616,6 +1837,21 @@ app.addEventListener("keydown", e => {
 
 app.addEventListener("change", async e => {
   const el = e.target;
+  if (el.classList.contains("admin-merge") && el.value) {
+    const drop = state.profiles.find(x => x.id === el.dataset.id);
+    const keep = state.profiles.find(x => x.id === el.value);
+    el.value = "";
+    if (!drop || !keep) return;
+    if (!confirm(`¿Unir "${drop.name}" dentro de "${keep.name}"? Se suman los puntos y el avance, y "${drop.name}" desaparece. Esto no se puede deshacer.`)) return;
+    mergeProfiles(keep, drop);
+    if (accounts && accounts.has(drop.id)) {
+      accounts.delete(drop.id);
+      adminToken().then(t => t && rpc("admin_delete_account", { p_profile_id: drop.id }, t)).catch(() => { });
+    }
+    save(false);
+    render();
+    return;
+  }
   if (el.classList.contains("admin-level")) {
     const p = state.profiles.find(x => x.id === el.dataset.id);
     if (p && LEVELS[el.value]) { p.level = el.value; touchProfile(p); save(false); }

@@ -478,3 +478,8 @@ summary { cursor: pointer; color: var(--primary); font-weight: 600; padding: 8px
 /* ---------- Bienvenida al entrar con el enlace de la familia ---------- */
 .welcome-card { border: 2px solid var(--primary); background: var(--primary-soft); animation: pop 0.4s ease-out; }
 .welcome-card p { margin-bottom: 10px; }
+
+/* ---------- Usuario y PIN ---------- */
+.hint { font-size: 0.85rem; color: var(--muted); margin: -10px 0 14px; }
+.account-banner { border: 2px solid var(--primary); }
+.admin-merge { margin-top: 6px; }
